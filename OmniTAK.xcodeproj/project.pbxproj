@@ -3678,6 +3678,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/OmniTAKMobile/ThirdParty/Unishox2",
 				);
+				CODE_SIGN_ENTITLEMENTS = OmniTAKMobile/OmniTAKMobile.entitlements;
 				INFOPLIST_FILE = OmniTAKMobile/Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = OmniTAK;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -3731,6 +3732,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/OmniTAKMobile/ThirdParty/Unishox2",
 				);
+				CODE_SIGN_ENTITLEMENTS = OmniTAKMobile/OmniTAKMobile.entitlements;
 				INFOPLIST_FILE = OmniTAKMobile/Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = OmniTAK;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;

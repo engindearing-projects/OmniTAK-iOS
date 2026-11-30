@@ -99,6 +99,36 @@ final class EmergencyNotificationTests: XCTestCase {
         XCTAssertEqual(handler.activeEmergencies.count, 1, "the copies update one entry in place")
     }
 
+    /// Time Sensitive gets the alert through a Focus. It is not marked critical: iOS ignores that
+    /// without Apple's Critical Alerts entitlement, which the app does not have.
+    func testTheNotificationIsTimeSensitive() throws {
+        receive(ATAKAlert.alert())
+
+        let content = try XCTUnwrap(center.added.first).content
+        XCTAssertEqual(content.interruptionLevel, .timeSensitive)
+        XCTAssertEqual(content.sound, .default)
+    }
+
+    /// The entitlement Time Sensitive needs is in the app, so the level is not quietly ignored.
+    func testTheAppCarriesTheTimeSensitiveEntitlement() throws {
+        let url = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "OmniTAKMobile", withExtension: "entitlements")
+                ?? Self.sourceEntitlementsURL(),
+            "OmniTAKMobile.entitlements not found"
+        )
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: Any])
+        XCTAssertEqual(plist["com.apple.developer.usernotifications.time-sensitive"] as? Bool, true)
+    }
+
+    /// The entitlements file in the source tree, found from this test file's own path.
+    private static func sourceEntitlementsURL(file: StaticString = #filePath) -> URL? {
+        let url = URL(fileURLWithPath: "\(file)")
+            .deletingLastPathComponent()          // OmniTAKMobileTests
+            .deletingLastPathComponent()          // repo root
+            .appendingPathComponent("OmniTAKMobile/OmniTAKMobile.entitlements")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     func testTheLaterCopiesStillReachTheSubscribers() {
         var published = 0
         let subscription = handler.emergencyAlertPublisher.sink { _ in published += 1 }
