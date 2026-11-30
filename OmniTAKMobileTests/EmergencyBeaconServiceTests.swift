@@ -14,6 +14,11 @@
 //  alert that has no <link>. So one operator has one alert, named
 //  <own position uid>-9-1-1 in every broadcast and in the cancel.
 //
+//  An emergency lasts until the operator cancels it, across a restart (ATAK keeps its emergency
+//  on in the same way), and so does a cancel that is still owed. An emergency saved by a build
+//  that could not send an alert, with no usable format and nothing counted as sent, is a
+//  leftover: it is cleared at launch and never becomes a real alert.
+//
 //  A cancel has three cases. Nothing was ever sent for the emergency: it ends at once and
 //  nothing is sent. A server takes the cancel: it ends. No server takes it: the emergency is
 //  over on the phone, no alert is sent again, and the cancel is kept and retried until a server
@@ -392,6 +397,211 @@ final class EmergencyBeaconServiceTests: XCTestCase {
         XCTAssertEqual(frames(ofType: "b-a-o-opn").first?.uid, alertUID)
         XCTAssertTrue(frames(ofType: "b-a-o-can").isEmpty, "the old cancel must not end the new alert")
     }
+
+    // MARK: - An emergency that was left on
+
+    /// An emergency as the app left it when it last ran: on, and sent `count` times.
+    private func savedEmergency(format: Int?, count: Int = 4) -> EmergencyState {
+        EmergencyState(
+            isActive: true, type: EmergencyType.alert911.rawValue, message: "Down and need help",
+            activatedAt: Date(timeIntervalSinceNow: -600), lastBroadcast: Date(timeIntervalSinceNow: -30),
+            broadcastCount: count, format: format)
+    }
+
+    func testARestoredEmergencyIsSentAtOnceWhenAServerIsAlreadyConnected() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        // The way init picks up an emergency saved by the last run. activateEmergency is never called.
+        beacon.restore(savedEmergency(format: 2))
+
+        XCTAssertEqual(beacon.emergencyState.broadcastCount, 5, "sent before restore returned: no wait for the 30 s timer")
+        waitUntil("the restored alert to reach the server") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-tbl").first)
+        XCTAssertEqual(frame.uid, alertUID)
+        let alert = try event(of: frame)
+        XCTAssertEqual(alert.first("emergency")?.attributes["type"], "911 Alert")
+        XCTAssertTrue(try XCTUnwrap(alert.first("remarks")).text.hasPrefix("Down and need help"))
+        XCTAssertTrue(beacon.emergencyState.isActive)
+        XCTAssertTrue(beacon.isBroadcasting, "and it goes on every 30 s")
+        XCTAssertEqual(try XCTUnwrap(savedState).isActive, true)
+    }
+
+    func testARestoredEmergencyIsSentAsSoonAsALinkComesUp() throws {
+        // As at a launch: the emergency is picked up before any server is connected.
+        beacon.restore(savedEmergency(format: 2))
+
+        XCTAssertTrue(beacon.emergencyState.isActive)
+        XCTAssertTrue(beacon.isBroadcasting)
+        XCTAssertEqual(beacon.emergencyState.broadcastCount, 4, "nobody to send it to yet")
+        XCTAssertTrue(emergencyFrames().isEmpty)
+
+        connectAndWait()
+
+        waitUntil("the restored alert to reach the server once a link is up") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        XCTAssertEqual(frames(ofType: "b-a-o-tbl").first?.uid, alertUID)
+        XCTAssertEqual(beacon.emergencyState.broadcastCount, 5)
+    }
+
+    func testACancelAfterARestoreEndsTheSameAlert() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+        beacon.restore(savedEmergency(format: 2))
+        waitUntil("the restored alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+
+        beacon.cancelEmergency()
+
+        waitUntil("the cancel") { !frames(ofType: "b-a-o-can").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-can").first)
+        XCTAssertEqual(frame.uid, alertUID)
+        XCTAssertEqual(try event(of: frame).first("emergency")?.attributes["cancel"], "true")
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertFalse(beacon.isBroadcasting)
+        XCTAssertEqual(savedState, .inactive, "and it does not come back at the next launch")
+    }
+
+    func testAnEmergencyWithNoFormatThatHadSentSomethingResumes() throws {
+        // The builds that could not send never counted a broadcast: this one did, so it is real.
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        beacon.restore(savedEmergency(format: nil, count: 3))
+
+        XCTAssertTrue(beacon.emergencyState.isActive)
+        XCTAssertEqual(beacon.emergencyState.broadcastCount, 4)
+        waitUntil("the alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        XCTAssertEqual(frames(ofType: "b-a-o-tbl").first?.uid, alertUID)
+        XCTAssertNotEqual(beacon.lastBroadcastStatus, EmergencyState.leftoverNote)
+    }
+
+    func testALeftoverThatWasNeverSentIsClearedAndSendsNothing() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        // Saved by a build that could not send: on, no format, nothing ever sent.
+        beacon.restore(savedEmergency(format: nil, count: 0))
+
+        observe(for: 3)   // it must stay quiet: with a server connected, the window is the evidence
+        XCTAssertTrue(emergencyFrames().isEmpty, "a leftover must never turn into a real alert")
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertFalse(beacon.isBroadcasting)
+        XCTAssertEqual(beacon.lastBroadcastStatus, EmergencyState.leftoverNote)
+        XCTAssertEqual(savedState, .inactive, "saved as cleared, so it is not found again at the next launch")
+    }
+
+    func testALeftoverStaysQuietWhenALinkComesUpLater() {
+        beacon.restore(savedEmergency(format: nil, count: 0))
+
+        connectAndWait()
+        observe(for: 2)
+
+        XCTAssertTrue(emergencyFrames().isEmpty)
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertEqual(beacon.lastBroadcastStatus, EmergencyState.leftoverNote)
+    }
+
+    func testAStateSavedByAnOldBuildIsClearedWhenInitReadsIt() throws {
+        // Written the way the first builds wrote it: no "format" key, nothing counted as sent.
+        let old = #"{"isActive":true,"type":"911 Alert","message":"EMERGENCY - NEED 911","activatedAt":800000000,"broadcastCount":0}"#
+        UserDefaults.standard.set(Data(old.utf8), forKey: EmergencyBeaconService.userDefaultsKey)
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        beacon.restore(EmergencyBeaconService.savedState())
+
+        observe(for: 1)
+        XCTAssertTrue(emergencyFrames().isEmpty)
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertEqual(savedState, .inactive)
+    }
+
+    func testASavedStateThatOwesNothingDoesNothing() {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        beacon.restore(.inactive)
+
+        observe(for: 1)
+        XCTAssertTrue(emergencyFrames().isEmpty)
+        XCTAssertFalse(beacon.isBroadcasting)
+        XCTAssertFalse(beacon.isRetryingCancel)
+        XCTAssertEqual(beacon.lastBroadcastStatus, "")
+    }
+
+    // MARK: - A cancel that was still owed
+
+    func testACancelThatWasOwedIsSentAtOnceWhenAServerIsAlreadyConnected() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        beacon.restore(.awaitingCancel)
+
+        waitUntil("the cancel") { !frames(ofType: "b-a-o-can").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-can").first)
+        XCTAssertEqual(frame.uid, alertUID)
+        XCTAssertEqual(try event(of: frame).first("emergency")?.attributes["cancel"], "true")
+        XCTAssertTrue(frames(ofType: "b-a-o-tbl").isEmpty, "a cancel that is owed sends no alert")
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertNil(beacon.emergencyState.cancelPending)
+        XCTAssertFalse(beacon.isRetryingCancel)
+        XCTAssertEqual(savedState, .inactive)
+    }
+
+    func testACancelThatWasOwedIsSentWhenALinkComesUp() throws {
+        beacon.restore(.awaitingCancel)
+
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertEqual(beacon.emergencyState.cancelPending, true, "still owed: nobody to send it to yet")
+        XCTAssertTrue(beacon.isRetryingCancel)
+        XCTAssertFalse(beacon.isBroadcasting)
+        XCTAssertEqual(beacon.lastBroadcastStatus, EmergencyBeaconService.cancelPendingStatus)
+        XCTAssertTrue(emergencyFrames().isEmpty)
+
+        connectAndWait()
+
+        waitUntil("the cancel to reach the server once a link is up") { !frames(ofType: "b-a-o-can").isEmpty }
+        XCTAssertEqual(frames(ofType: "b-a-o-can").first?.uid, alertUID)
+        XCTAssertTrue(frames(ofType: "b-a-o-tbl").isEmpty)
+        XCTAssertNil(beacon.emergencyState.cancelPending)
+        XCTAssertFalse(beacon.isRetryingCancel)
+        XCTAssertTrue(beacon.lastBroadcastStatus.hasPrefix("Cancel sent at"), beacon.lastBroadcastStatus)
+        XCTAssertEqual(savedState, .inactive)
+    }
+
+    // MARK: - Showing it at launch
+
+    func testTheEmergencyScreenIsAskedForOnceAtLaunchForAResumedEmergencyAndForACancelOwed() {
+        beacon.restore(savedEmergency(format: 2), atLaunch: true)
+        XCTAssertTrue(beacon.launchAttentionPending)
+        XCTAssertTrue(beacon.takeLaunchAttention(), "the first time the map asks")
+        XCTAssertFalse(beacon.takeLaunchAttention(), "and never again")
+        beacon.discardEmergency()
+
+        beacon.restore(.awaitingCancel, atLaunch: true)
+        XCTAssertTrue(beacon.takeLaunchAttention())
+        XCTAssertFalse(beacon.takeLaunchAttention())
+    }
+
+    func testTheEmergencyScreenIsNotAskedForAtLaunchForAnythingElse() {
+        beacon.restore(savedEmergency(format: nil, count: 0), atLaunch: true)
+        XCTAssertFalse(beacon.takeLaunchAttention(), "a cleared leftover: the note on the Emergency screen is enough")
+        XCTAssertEqual(beacon.lastBroadcastStatus, EmergencyState.leftoverNote)
+
+        beacon.restore(.inactive, atLaunch: true)
+        XCTAssertFalse(beacon.takeLaunchAttention(), "nothing was left on")
+    }
+
+    func testTheEmergencyScreenIsNotAskedForDuringNormalUse() {
+        // A restore that is not the launch's (a test's), and an operator raising an emergency, never ask for it.
+        beacon.restore(savedEmergency(format: 2))
+        XCTAssertFalse(beacon.takeLaunchAttention())
+        beacon.discardEmergency()
+
+        beacon.activateEmergency(type: .alert911)
+        XCTAssertFalse(beacon.takeLaunchAttention())
+        beacon.cancelEmergency()
+        XCTAssertFalse(beacon.takeLaunchAttention())
+    }
 }
 
 // MARK: - The saved state
@@ -428,6 +638,117 @@ final class EmergencyStateTests: XCTestCase {
         XCTAssertEqual(EmergencyState.awaitingCancel.cancelPending, true)
         XCTAssertFalse(EmergencyState.awaitingCancel.isActive)
         XCTAssertEqual(EmergencyState.awaitingCancel.broadcastCount, 0)
+    }
+}
+
+// MARK: - What to do with an emergency saved by the last run
+
+final class EmergencyRestoreRuleTests: XCTestCase {
+
+    private let activated = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func saved(active: Bool = true, format: Int?, count: Int = 4) -> EmergencyState {
+        EmergencyState(
+            isActive: active, type: "911 Alert", message: "Down and need help",
+            activatedAt: activated, lastBroadcast: activated.addingTimeInterval(30),
+            broadcastCount: count, format: format)
+    }
+
+    func testAnEmergencyThatIsNotOnAndOwesNothingIsLeftAlone() {
+        for format in [nil, 1, 2, 3] as [Int?] {
+            let state = saved(active: false, format: format)
+            XCTAssertEqual(EmergencyState.restoring(state),
+                           EmergencyRestore(state: state, resume: false, retryCancel: false, note: nil),
+                           "format \(String(describing: format))")
+        }
+        XCTAssertEqual(EmergencyState.restoring(.inactive),
+                       EmergencyRestore(state: .inactive, resume: false, retryCancel: false, note: nil))
+    }
+
+    func testACancelThatIsOwedIsRetriedAndNoAlertIsSent() {
+        let result = EmergencyState.restoring(.awaitingCancel)
+
+        XCTAssertEqual(result, EmergencyRestore(state: .awaitingCancel, resume: false, retryCancel: true,
+                                                note: "Cancelled. The cancel will be sent when a server connection is back."))
+        XCTAssertFalse(result.resume, "never an alert for a cancelled emergency")
+    }
+
+    func testAnEmergencyOfThisFormatResumesAsItWas() {
+        let state = saved(format: EmergencyState.currentFormat)
+
+        let result = EmergencyState.restoring(state)
+
+        XCTAssertEqual(result, EmergencyRestore(state: state, resume: true, retryCancel: false, note: nil))
+        XCTAssertEqual(result.state.activatedAt, activated, "the operator's own clock keeps running")
+        XCTAssertEqual(result.state.message, "Down and need help")
+        XCTAssertEqual(result.state.broadcastCount, 4)
+    }
+
+    func testAnEmergencyOfALaterFormatResumesToo() {
+        let state = saved(format: 3)
+        XCTAssertEqual(EmergencyState.restoring(state), EmergencyRestore(state: state, resume: true, retryCancel: false, note: nil))
+    }
+
+    func testAnEmergencyOfThisFormatResumesEvenIfNothingWasSentYet() {
+        // Raised, and no server was there to take it: still an emergency the operator raised.
+        XCTAssertTrue(EmergencyState.restoring(saved(format: 2, count: 0)).resume)
+    }
+
+    func testAnEmergencyWithNoUsableFormatThatHadSentSomethingResumes() {
+        // The builds that could not send never counted a broadcast, so a count is proof it was sent.
+        for format in [nil, 1, 0, -1] as [Int?] {
+            let state = saved(format: format, count: 3)
+            XCTAssertEqual(EmergencyState.restoring(state),
+                           EmergencyRestore(state: state, resume: true, retryCancel: false, note: nil),
+                           "format \(String(describing: format))")
+        }
+    }
+
+    func testAnEmergencyWithNoUsableFormatAndNothingSentIsALeftoverAndIsCleared() {
+        for format in [nil, 1, 0, -1] as [Int?] {
+            XCTAssertEqual(EmergencyState.restoring(saved(format: format, count: 0)),
+                           EmergencyRestore(state: .inactive, resume: false, retryCancel: false, note: EmergencyState.leftoverNote),
+                           "format \(String(describing: format))")
+        }
+    }
+
+    func testAnActiveStateOwesNoCancel() {
+        // Raising an emergency drops a pending cancel, so a state that says both is the emergency.
+        var both = saved(format: 2)
+        both.cancelPending = true
+
+        let result = EmergencyState.restoring(both)
+
+        XCTAssertTrue(result.resume)
+        XCTAssertFalse(result.retryCancel)
+        XCTAssertNil(result.state.cancelPending)
+    }
+
+    func testTheOperatorIsAskedToLookOnlyWhenThereIsSomethingToDo() {
+        XCTAssertTrue(EmergencyState.restoring(saved(format: 2)).needsAttention, "an alert that goes on")
+        XCTAssertTrue(EmergencyState.restoring(.awaitingCancel).needsAttention, "a cancel that is owed")
+        XCTAssertFalse(EmergencyState.restoring(saved(format: nil, count: 0)).needsAttention, "a cleared leftover")
+        XCTAssertFalse(EmergencyState.restoring(.inactive).needsAttention, "nothing")
+    }
+
+    func testTheNoteIsOnePlainSentence() {
+        let note = EmergencyState.leftoverNote
+        XCTAssertEqual(note, "An emergency alert left on by an earlier version of this app was never sent, and has been cleared.")
+        XCTAssertTrue(note.hasSuffix("."))
+        XCTAssertEqual(note.filter { $0 == "." }.count, 1, "one sentence")
+        XCTAssertTrue(note.unicodeScalars.allSatisfy { $0.isASCII })
+    }
+
+    func testAnOldSavedStateIsReadByTheCountAlone() throws {
+        // Written by a build before the format existed: no "format" key.
+        func decode(count: Int) throws -> EmergencyState {
+            let old = #"{"isActive":true,"type":"911 Alert","message":"EMERGENCY - NEED 911","activatedAt":800000000,"broadcastCount":\#(count)}"#
+            return try JSONDecoder().decode(EmergencyState.self, from: Data(old.utf8))
+        }
+
+        XCTAssertTrue(EmergencyState.restoring(try decode(count: 3)).resume)
+        XCTAssertFalse(EmergencyState.restoring(try decode(count: 0)).resume)
+        XCTAssertEqual(EmergencyState.restoring(try decode(count: 0)).note, EmergencyState.leftoverNote)
     }
 }
 

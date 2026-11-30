@@ -58,6 +58,11 @@ struct OmniTAKMobileApp: App {
         // Cheap when there are none, and it never asks for a permission.
         GeofenceService.shared.start()
 
+        // The Emergency beacon: an alert that was left on, or a cancel still waiting to go out, is
+        // picked up at launch and not when the Emergency screen is next opened. A leftover that
+        // could never have been sent is cleared here too (see EmergencyState.restoring).
+        _ = EmergencyBeaconService.shared
+
         // Plugin SDK — populate the COMPILE-TIME registry and activate the
         // plugins the user has enabled. There is NO dynamic / downloadable
         // code: bundled plugins are Swift types linked into the binary

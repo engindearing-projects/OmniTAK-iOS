@@ -145,6 +145,60 @@ struct EmergencyState: Codable, Equatable {
     }
 }
 
+// MARK: - Restoring an Emergency at Launch
+
+/// What to do with the emergency that was saved when the app last ran.
+struct EmergencyRestore: Equatable {
+    /// The state to hold, and to save when it differs from the one that was read.
+    let state: EmergencyState
+    /// True when the alert is sent again, as soon as there is a server to send it to.
+    let resume: Bool
+    /// True when a cancel is still owed: keep trying to send it, and send no alert.
+    let retryCancel: Bool
+    /// What `lastBroadcastStatus` says, when the operator should hear of something.
+    let note: String?
+
+    /// True when the operator has something to see and do about this at launch: an alert that goes
+    /// on, or a cancel that is still owed. A cleared leftover is not: the note on the Emergency
+    /// screen is enough.
+    var needsAttention: Bool { resume || retryCancel }
+}
+
+extension EmergencyState {
+    /// What `lastBroadcastStatus` says after a leftover is cleared. One sentence.
+    static let leftoverNote = "An emergency alert left on by an earlier version of this app was never sent, and has been cleared."
+
+    /// The rule for a saved emergency at launch:
+    /// - Not active, no cancel owed: nothing.
+    /// - A cancel is owed: keep trying to send it. No alert is sent.
+    /// - Active, in this format or a later one, or active with anything counted as sent whatever
+    ///   the format (the builds that could not send never counted a broadcast): it stays active and
+    ///   the alert is sent again. ATAK does the same: an emergency lasts until the operator cancels it.
+    /// - Active, with no usable format and nothing counted as sent: a leftover of a build that could
+    ///   not send. It is cleared, saved as cleared, and nothing is sent. Such an emergency must never
+    ///   turn into a real alert because the app was updated.
+    ///
+    /// There is no time limit and no automatic cancel: ending a real emergency by itself would be
+    /// the worse mistake.
+    static func restoring(_ saved: EmergencyState) -> EmergencyRestore {
+        if saved.isActive {
+            let inCurrentFormat = (saved.format ?? 0) >= currentFormat
+            let sentSomething = saved.broadcastCount > 0
+            guard inCurrentFormat || sentSomething else {
+                return EmergencyRestore(state: .inactive, resume: false, retryCancel: false, note: leftoverNote)
+            }
+            // An active emergency owes no cancel: raising one drops it.
+            var state = saved
+            state.cancelPending = nil
+            return EmergencyRestore(state: state, resume: true, retryCancel: false, note: nil)
+        }
+        if saved.cancelPending == true {
+            return EmergencyRestore(state: saved, resume: false, retryCancel: true, note: EmergencyBeaconService.cancelPendingStatus)
+        }
+        return EmergencyRestore(state: saved, resume: false, retryCancel: false, note: nil)
+    }
+}
+
 // MARK: - Emergency Beacon Service
 
 class EmergencyBeaconService: ObservableObject {
@@ -205,9 +259,17 @@ class EmergencyBeaconService: ObservableObject {
     private var locationManager: BeaconLocationManager?
     private var broadcastTimer: Timer?
 
+    /// Waits for a server link after a restart, so the alert goes out as soon as there is one.
+    private var alertLinkWatch: LinkWatch?
+
     /// The 30 s retry of a cancel that no server has taken, and the wait for a link to try it on.
     private var cancelTimer: Timer?
     private var cancelLinkWatch: LinkWatch?
+
+    /// True at launch when the emergency that was left on has been picked up again, or a cancel is
+    /// still owed: the map presents the Emergency screen for it, once. Only `restore` at launch sets
+    /// it; `takeLaunchAttention()` reads and clears it.
+    private(set) var launchAttentionPending = false
 
     /// True while a cancel that no server has taken is being retried. Internal for tests.
     var isRetryingCancel: Bool { cancelTimer != nil }
@@ -239,7 +301,7 @@ class EmergencyBeaconService: ObservableObject {
     private var selfUID: String { PositionBroadcastService.shared.userUID }
 
     private init() {
-        loadState()
+        restore(Self.savedState(), atLaunch: true)
     }
 
     // MARK: - Configuration
@@ -376,6 +438,80 @@ class EmergencyBeaconService: ObservableObject {
         emergencyState = .inactive
         saveState()
         lastBroadcastStatus = ""
+        launchAttentionPending = false
+    }
+
+    // MARK: - Restoring an Emergency
+
+    /// Applies the restore rule (`EmergencyState.restoring`) to an emergency that was saved when
+    /// the app last ran: `init` does this with what it reads from disk, so an alert left on, or a
+    /// cancel still owed, is picked up at launch. Internal so that a test can hand it a state of
+    /// its own. `atLaunch` is true only for `init`'s call.
+    func restore(_ saved: EmergencyState, atLaunch: Bool = false) {
+        let decision = EmergencyState.restoring(saved)
+        print("Saved emergency: active=\(saved.isActive) cancelPending=\(saved.cancelPending == true) format=\(saved.format.map(String.init) ?? "none") sent=\(saved.broadcastCount) resume=\(decision.resume) retryCancel=\(decision.retryCancel)")
+
+        emergencyState = decision.state
+        if decision.state != saved { saveState() }
+        if let note = decision.note { lastBroadcastStatus = note }
+        if atLaunch { launchAttentionPending = decision.needsAttention }
+
+        if decision.resume {
+            resumeBroadcasting()
+        } else if broadcastTimer != nil {
+            stopBroadcasting()
+        }
+        if decision.retryCancel {
+            resumeCancelling()
+        } else if cancelTimer != nil {
+            stopCancelRetries()
+        }
+    }
+
+    /// True the first time it is asked after a launch that needs the operator's attention, and false
+    /// after that: the map presents the Emergency screen once, and never during normal use.
+    func takeLaunchAttention() -> Bool {
+        let pending = launchAttentionPending
+        launchAttentionPending = false
+        return pending
+    }
+
+    /// The emergency was on when the app last ran, and is still on: keep sending it, every 30 s, and
+    /// send it as soon as there is a server to send it to.
+    private func resumeBroadcasting() {
+        // The timer belongs on the main run loop; on any other thread it would never fire.
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.resumeBroadcasting() }
+            return
+        }
+        startBroadcasting()
+        sendOnceALinkIsUp()
+    }
+
+    /// Sends the alert at once when some server link is up. Otherwise it waits for TAKService to
+    /// publish one. An alert that is refused when the link comes up leaves the watch in place for
+    /// the next one; the 30 s timer is the backstop.
+    private func sendOnceALinkIsUp() {
+        alertLinkWatch = nil
+        let service = effectiveTAKService
+        if service.isConnected, sendEmergencyBroadcast() { return }
+
+        alertLinkWatch = LinkWatch(service) { [weak self] in
+            // Nothing left to send (the emergency was cancelled): stop waiting.
+            guard let self = self, self.emergencyState.isActive else { return true }
+            return self.sendEmergencyBroadcast()
+        }
+    }
+
+    /// A cancel was owed when the app last ran, and still is: send it at once when some server link
+    /// is up, and otherwise retry it as in the session that cancelled.
+    private func resumeCancelling() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.resumeCancelling() }
+            return
+        }
+        if effectiveTAKService.isConnected, retryPendingCancel() { return }
+        retryCancelUntilTaken()
     }
 
     // MARK: - Broadcasting
@@ -396,6 +532,7 @@ class EmergencyBeaconService: ObservableObject {
     private func stopBroadcasting() {
         broadcastTimer?.invalidate()
         broadcastTimer = nil
+        alertLinkWatch = nil
         isBroadcasting = false
 
         print("Stopped emergency broadcasting")
@@ -530,12 +667,14 @@ class EmergencyBeaconService: ObservableObject {
         }
     }
 
-    private func loadState() {
-        if let data = UserDefaults.standard.data(forKey: Self.userDefaultsKey),
-           let state = try? JSONDecoder().decode(EmergencyState.self, from: data) {
-            emergencyState = state
-            print("Loaded emergency state: active=\(state.isActive)")
+    /// The emergency saved when the app last ran, or inactive when none was. What `init` reads;
+    /// internal so that a test can feed what it wrote to disk through `restore`.
+    static func savedState() -> EmergencyState {
+        guard let data = UserDefaults.standard.data(forKey: userDefaultsKey),
+              let state = try? JSONDecoder().decode(EmergencyState.self, from: data) else {
+            return .inactive
         }
+        return state
     }
 
     // MARK: - Feedback
