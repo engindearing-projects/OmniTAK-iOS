@@ -318,6 +318,7 @@ final class RecordingNotificationCenter: NotificationCentering {
     private(set) var statusReads = 0
     private(set) var requests = 0
     private(set) var added: [UNNotificationRequest] = []
+    private(set) var removed: [String] = []
 
     func authorizationStatus(_ completion: @escaping (UNAuthorizationStatus) -> Void) {
         statusReads += 1
@@ -330,6 +331,9 @@ final class RecordingNotificationCenter: NotificationCentering {
     func add(_ request: UNNotificationRequest, _ completion: @escaping (Error?) -> Void) {
         added.append(request)
         completion(nil)
+    }
+    func removeNotifications(withIdentifiers identifiers: [String]) {
+        removed.append(contentsOf: identifiers)
     }
 }
 

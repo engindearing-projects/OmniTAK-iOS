@@ -11,5 +11,10 @@
 	     pushes; automatic signing uses "production" for App Store builds. -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- Time Sensitive notifications: a teammate's emergency alert is shown through a Focus
+	     and is not held for the notification summary. A critical alert, which also sounds on a
+	     silenced phone, needs Apple's Critical Alerts entitlement, which the app does not have. -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
 </dict>
 </plist>
