@@ -1142,6 +1142,17 @@ extension VoiceController: MumbleClientDelegate {
         if slot == 1, settled, onTarget, let current = current {
             saveChannel(1, id: current, name: st.currentChannelName)
         }
+        // The same for slot 2, so its saved channel never differs from where
+        // it is: otherwise the picker blocks both for PTT 1, and a reconnect
+        // undoes the admin's move. A move into PTT 1's channel is the one
+        // exception: slot 2 is paused there, and keeps its own saved channel
+        // to return to.
+        if slot == 2, settled, onTarget, let current = current,
+           current != slots[0].currentChannelId, !isConfigured(1, id: current, name: st.currentChannelName),
+           !isConfigured(2, id: current, name: st.currentChannelName) {
+            saveChannel(2, id: current, name: st.currentChannelName)
+            print("[Voice VS2] the server moved PTT 2 to '\(st.currentChannelName)' — saved as its channel")
+        }
         if settled, let cur = current, lastChannelBySlot[slot] != cur {
             lastChannelBySlot[slot] = cur
             playStatus(.join)

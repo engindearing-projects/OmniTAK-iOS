@@ -48,6 +48,10 @@ Rules:
   PTT 1 drops, PTT 2 drops with it and comes back with it.
 - Choose **Off** in the PTT 2 list to turn the second channel off.
 - Your channel picks are remembered.
+- If a server admin moves you to another channel, X Voice follows and
+  remembers that channel as your pick, for PTT 1 and PTT 2 alike. If the move
+  puts PTT 2 in PTT 1's channel, PTT 2 is paused and keeps its own channel to
+  go back to.
 
 ## Talking
 
