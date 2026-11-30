@@ -30,6 +30,8 @@ protocol MumbleClientDelegate: AnyObject {
     /// `settled`: no auto-join is still pending (we are where we asked to be).
     func mumble(_ client: MumbleClient, channelsChanged channels: [UInt32: String], current: UInt32?, suppressed: Bool, settled: Bool, onTarget: Bool)
     func mumble(_ client: MumbleClient, voice opus: Data, from session: UInt32, terminator: Bool)
+    /// The server did not allow us into `channelName`; we stay where we were.
+    func mumble(_ client: MumbleClient, joinRefused channelName: String)
 }
 
 final class MumbleClient {
@@ -426,8 +428,16 @@ final class MumbleClient {
             // PermissionDenied: permission 1, channel_id 2, session 3, reason 4, type 5, name 6
             print("[Mumble VS\(self.slot)] permission denied (type \(f.uint32(5) ?? 0), channel \(f.uint32(2).map(String.init) ?? "-")): \(f.string(4) ?? "")")
             if joinPending {
+                // The server refused the join: we are still where we were.
+                // Make that the target again, so the saved channel and the
+                // picker show the channel we are really in, and say so.
+                let refused = desiredChannelName ?? f.uint32(2).flatMap { channels[$0] } ?? "that channel"
+                let cur = currentChannel ?? 0
                 joinPending = false
-                targetUnavailable = true
+                targetUnavailable = false
+                desiredChannelId = cur
+                desiredChannelName = cur == 0 ? "Lobby" : channels[cur]
+                DispatchQueue.main.async { self.delegate?.mumble(self, joinRefused: refused) }
                 publishChannels()
             }
         case .textMessage, .ping, .version, .cryptSetup, .codecVersion, .authenticate, .udpTunnel:

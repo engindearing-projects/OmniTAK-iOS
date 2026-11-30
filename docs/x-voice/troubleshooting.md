@@ -106,3 +106,12 @@ audio switches between the two. That's iOS, not X Voice.
 X Voice releases the audio 5 s after you stop transmitting and 8 s after the
 last incoming audio (`idle … releasing the session`). If it doesn't, check for
 a stuck press: a `pttDown` with no matching `pttUp`.
+
+### I picked a channel and stayed where I was
+
+The server refused the join. X Voice shows *The server didn't allow PTT n
+into '…'* and keeps the channel you are in as your pick. The log has
+`permission denied` followed by `the server refused '…'`. Your certificate's
+user doesn't have permission to enter that channel; a server admin can grant
+it, or move you there (an admin move works even where your own join is
+refused, and X Voice follows it).

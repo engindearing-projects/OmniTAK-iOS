@@ -1151,7 +1151,7 @@ extension VoiceController: MumbleClientDelegate {
            current != slots[0].currentChannelId, !isConfigured(1, id: current, name: st.currentChannelName),
            !isConfigured(2, id: current, name: st.currentChannelName) {
             saveChannel(2, id: current, name: st.currentChannelName)
-            print("[Voice VS2] the server moved PTT 2 to '\(st.currentChannelName)' — saved as its channel")
+            print("[Voice VS2] PTT 2 is now in '\(st.currentChannelName)' — saved as its channel")
         }
         if settled, let cur = current, lastChannelBySlot[slot] != cur {
             lastChannelBySlot[slot] = cur
@@ -1163,6 +1163,14 @@ extension VoiceController: MumbleClientDelegate {
         checkSameChannel()
         // If the slot that owns the mic just became listen-only, stop.
         if suppressed, burstSlot == slot { endTX() }
+    }
+
+    func mumble(_ client: MumbleClient, joinRefused channelName: String) {
+        let slot = client.slot
+        guard clients[slot] === client else { return }
+        print("[Voice VS\(slot)] the server refused '\(channelName)' — staying in the current channel")
+        // The channelsChanged call that follows saves the channel we are in.
+        notice = "The server didn't allow PTT \(slot) into '\(channelName)'. It stays in its current channel."
     }
 
     func mumble(_ client: MumbleClient, voice opus: Data, from session: UInt32, terminator: Bool) {
