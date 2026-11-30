@@ -106,6 +106,13 @@ enum EmergencyType: String, CaseIterable {
 
 // MARK: - Emergency State
 
+/// A position an alert was sent from. It is saved with the emergency, so a restart does not lose it.
+struct EmergencyPosition: Codable, Equatable {
+    var lat: Double
+    var lon: Double
+    var alt: Double
+}
+
 struct EmergencyState: Codable, Equatable {
     var isActive: Bool
     var type: String
@@ -122,6 +129,12 @@ struct EmergencyState: Codable, Equatable {
     /// The state is not active then, so no alert is sent, but the cancel still has to go out: a
     /// server may be repeating the alert until it does. nil in a state saved before the field existed.
     var cancelPending: Bool? = nil
+
+    /// The last known position an alert of this emergency was sent from, kept so that after a
+    /// restart the alert, and a cancel that is still owed, go out from where the phone last was and
+    /// not from 0,0 until it has a fix again. A pending cancel keeps it. A new emergency starts
+    /// without one. nil in a state saved before the field existed.
+    var lastPosition: EmergencyPosition? = nil
 
     /// The format this build writes when an emergency is activated.
     static let currentFormat = 2
@@ -233,28 +246,45 @@ class EmergencyBeaconService: ObservableObject {
     /// to the app-wide TAK service and the app's own location.
     private var effectiveTAKService: TAKService { takService ?? TAKService.shared }
 
-    /// Last position seen while an emergency was being broadcast, for when the
-    /// fix is lost mid-emergency.
-    private var lastKnownCoordinate: (lat: Double, lon: Double, alt: Double)?
+    /// A position as the phone reports it: latitude, longitude and altitude.
+    typealias PositionFix = (lat: Double, lon: Double, alt: Double)
 
-    /// The position for the next broadcast. `known == false` means there is no
-    /// fix and none was seen: the CoT then goes out at 0,0 marked "position
-    /// unknown" (ce/le 9999999) rather than as a confident point. Broadcasts
-    /// repeat every `broadcastInterval` and re-read this, so the alert moves to
-    /// the real position on the first broadcast after a fix.
-    private var currentCoordinate: (lat: Double, lon: Double, alt: Double, known: Bool) {
-        var fix: (lat: Double, lon: Double, alt: Double)?
-        if let c = locationManager?.location {
-            fix = (c.latitude, c.longitude, locationManager?.altitude ?? 0)
+    /// Last position seen while an emergency was being broadcast, for when the
+    /// fix is lost mid-emergency. Only in memory: a restart starts without it.
+    private var lastKnownCoordinate: PositionFix?
+
+    /// The phone's live position fix, or nil when it has none. The beacon's own location manager
+    /// when there is one, and otherwise the app's. A test replaces it to drive the fix.
+    lazy var liveFix: () -> PositionFix? = { [unowned self] in
+        if let c = self.locationManager?.location {
+            return (c.latitude, c.longitude, self.locationManager?.altitude ?? 0)
         } else if let l = LocationManager.shared.location {
-            fix = (l.coordinate.latitude, l.coordinate.longitude, l.altitude)
+            return (l.coordinate.latitude, l.coordinate.longitude, l.altitude)
         }
-        if let f = fix {
+        return nil
+    }
+
+    /// The position for the next broadcast or cancel, in this order: the live fix, the last position
+    /// seen in this run, the last position an alert of this emergency was sent from (saved with it,
+    /// so a restart keeps it), and otherwise none. `known == false` means none: the CoT then goes
+    /// out at 0,0 marked "position unknown" (ce/le 9999999) rather than as a confident point. A
+    /// resumed alert can be sent before the phone has a fix again, and it must not replace the
+    /// good position a server already holds with 0,0. Broadcasts repeat every `broadcastInterval`
+    /// and re-read this, so the alert moves to the real position on the first broadcast after a fix.
+    private var currentCoordinate: (lat: Double, lon: Double, alt: Double, known: Bool) {
+        if let f = liveFix() {
             lastKnownCoordinate = f
             return (f.lat, f.lon, f.alt, true)
         }
         if let k = lastKnownCoordinate { return (k.lat, k.lon, k.alt, true) }
+        if let saved = emergencyState.lastPosition { return (saved.lat, saved.lon, saved.alt, true) }
         return (0, 0, 0, false)
+    }
+
+    /// The best position the phone has now, if it has one.
+    private var knownPosition: EmergencyPosition? {
+        let pos = currentCoordinate
+        return pos.known ? EmergencyPosition(lat: pos.lat, lon: pos.lon, alt: pos.alt) : nil
     }
     private var locationManager: BeaconLocationManager?
     private var broadcastTimer: Timer?
@@ -377,7 +407,9 @@ class EmergencyBeaconService: ObservableObject {
         if sendCancellationBroadcast() {
             finishCancel()
         } else {
-            emergencyState = .awaitingCancel
+            var pending = EmergencyState.awaitingCancel
+            pending.lastPosition = knownPosition
+            emergencyState = pending
             saveState()
             lastBroadcastStatus = Self.cancelPendingStatus
             provideHapticFeedback(.heavy)
@@ -430,8 +462,9 @@ class EmergencyBeaconService: ObservableObject {
     }
 
     /// Ends the emergency, and any cancel that is owed, on this phone only. No cancel is sent, so a
-    /// server that was given the alert keeps repeating it. For tests, which must never leave an
-    /// emergency or a pending cancel saved.
+    /// server that was given the alert keeps repeating it. It also forgets the last position seen.
+    /// For tests, which must never leave an emergency or a pending cancel saved, or let one test's
+    /// fix reach the next.
     func discardEmergency() {
         stopBroadcasting()
         stopCancelRetries()
@@ -439,6 +472,7 @@ class EmergencyBeaconService: ObservableObject {
         saveState()
         lastBroadcastStatus = ""
         launchAttentionPending = false
+        lastKnownCoordinate = nil
     }
 
     // MARK: - Restoring an Emergency
@@ -564,6 +598,7 @@ class EmergencyBeaconService: ObservableObject {
         if takService.sendCoT(xml: xml) {
             emergencyState.lastBroadcast = Date()
             emergencyState.broadcastCount += 1
+            if pos.known { emergencyState.lastPosition = EmergencyPosition(lat: pos.lat, lon: pos.lon, alt: pos.alt) }
             saveState()
 
             lastBroadcastStatus = "Broadcast #\(emergencyState.broadcastCount) sent at \(formattedTime(Date()))"

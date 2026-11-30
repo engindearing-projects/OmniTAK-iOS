@@ -24,6 +24,11 @@
 //  over on the phone, no alert is sent again, and the cancel is kept and retried until a server
 //  takes it, because a server may be repeating the alert until then.
 //
+//  A resumed alert can be sent before the phone has a position again. It must not go out at 0,0
+//  and replace the good position a server already holds (every send has the same uid): each alert
+//  that a server took saves the position it carried, and after a restart, with no live fix, the
+//  alert and a cancel that is still owed go out from that saved position.
+//
 //  These tests never call configure, the same as the app.
 //
 
@@ -90,6 +95,7 @@ final class EmergencyBeaconServiceTests: XCTestCase {
     private let beacon = EmergencyBeaconService.shared
     private var originalLookup: ((UUID) -> TAKServer?)!
     private var originalEnabled: (() -> [TAKServer])!
+    private var originalLiveFix: (() -> EmergencyBeaconService.PositionFix?)!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -97,6 +103,9 @@ final class EmergencyBeaconServiceTests: XCTestCase {
         // must not start from it. (A cancel would not do: with no server connected a cancel does
         // not end an emergency.)
         beacon.discardEmergency()
+        // The phone has no fix unless a test gives it one: the simulator's own is not for a test to rely on.
+        originalLiveFix = beacon.liveFix
+        beacon.liveFix = { nil }
         service.disconnect()
         originalLookup = service.serverLookup
         originalEnabled = service.enabledServers
@@ -111,6 +120,7 @@ final class EmergencyBeaconServiceTests: XCTestCase {
 
     override func tearDown() {
         beacon.discardEmergency()
+        beacon.liveFix = originalLiveFix
         service.disconnect()
         service.serverLookup = originalLookup
         service.enabledServers = originalEnabled
@@ -137,6 +147,25 @@ final class EmergencyBeaconServiceTests: XCTestCase {
     private var savedState: EmergencyState? {
         UserDefaults.standard.data(forKey: EmergencyBeaconService.userDefaultsKey)
             .flatMap { try? JSONDecoder().decode(EmergencyState.self, from: $0) }
+    }
+
+    /// Two places, for a live fix or a saved position.
+    private let gate = EmergencyPosition(lat: 47.6588, lon: -117.4260, alt: 560)
+    private let bridge = EmergencyPosition(lat: 47.6620, lon: -117.4100, alt: 575)
+
+    /// A live fix at `place`.
+    private func fix(_ place: EmergencyPosition) -> () -> EmergencyBeaconService.PositionFix? {
+        { (place.lat, place.lon, place.alt) }
+    }
+
+    /// Where a frame says it is sent from, and how well it knows.
+    private func point(of frame: LoopbackTAKServer.Frame?, file: StaticString = #filePath, line: UInt = #line) throws
+        -> (lat: Double, lon: Double, hae: Double, ce: Double, le: Double) {
+        let attributes = try event(of: frame, file: file, line: line).first("point")?.attributes ?? [:]
+        func number(_ key: String) throws -> Double {
+            try XCTUnwrap(Double(attributes[key] ?? ""), "no \(key) on the point: \(attributes)", file: file, line: line)
+        }
+        return (try number("lat"), try number("lon"), try number("hae"), try number("ce"), try number("le"))
     }
 
     private func emergencyFrames() -> [LoopbackTAKServer.Frame] {
@@ -401,11 +430,11 @@ final class EmergencyBeaconServiceTests: XCTestCase {
     // MARK: - An emergency that was left on
 
     /// An emergency as the app left it when it last ran: on, and sent `count` times.
-    private func savedEmergency(format: Int?, count: Int = 4) -> EmergencyState {
+    private func savedEmergency(format: Int?, count: Int = 4, position: EmergencyPosition? = nil) -> EmergencyState {
         EmergencyState(
             isActive: true, type: EmergencyType.alert911.rawValue, message: "Down and need help",
             activatedAt: Date(timeIntervalSinceNow: -600), lastBroadcast: Date(timeIntervalSinceNow: -30),
-            broadcastCount: count, format: format)
+            broadcastCount: count, format: format, lastPosition: position)
     }
 
     func testARestoredEmergencyIsSentAtOnceWhenAServerIsAlreadyConnected() throws {
@@ -602,6 +631,199 @@ final class EmergencyBeaconServiceTests: XCTestCase {
         beacon.cancelEmergency()
         XCTAssertFalse(beacon.takeLaunchAttention())
     }
+
+    // MARK: - The position an alert keeps
+
+    func testASendThatAServerTookSavesThePositionItCarried() throws {
+        beacon.liveFix = fix(gate)
+        connectAndWait()
+
+        beacon.activateEmergency(type: .alert911)
+
+        waitUntil("the alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let sent = try point(of: frames(ofType: "b-a-o-tbl").first)
+        XCTAssertEqual(sent.lat, gate.lat)
+        XCTAssertEqual(sent.lon, gate.lon)
+        XCTAssertEqual(beacon.emergencyState.lastPosition, gate)
+        XCTAssertEqual(try XCTUnwrap(savedState).lastPosition, gate, "saved with the emergency")
+    }
+
+    func testASendThatNoServerTookSavesNoPosition() throws {
+        beacon.liveFix = fix(gate)
+
+        beacon.activateEmergency(type: .alert911)   // no server is connected
+
+        XCTAssertEqual(beacon.emergencyState.broadcastCount, 0)
+        XCTAssertNil(beacon.emergencyState.lastPosition, "nobody was given it")
+        XCTAssertNil(try XCTUnwrap(savedState).lastPosition)
+    }
+
+    func testAnAlertSentFromNoKnownPositionSavesNone() throws {
+        connectAndWait()
+
+        beacon.activateEmergency(type: .alert911)   // no fix, nothing remembered, nothing saved
+
+        waitUntil("the alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        XCTAssertNil(beacon.emergencyState.lastPosition, "0,0 is not a position to keep")
+        XCTAssertNil(try XCTUnwrap(savedState).lastPosition)
+    }
+
+    func testAResumedAlertGoesOutFromItsSavedPositionWhenThePhoneHasNoFixYet() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        // The emergency was sent from the gate, the app was restarted, and there is no fix yet.
+        beacon.restore(savedEmergency(format: 2, position: gate))
+
+        waitUntil("the resumed alert to reach the server") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-tbl").first)
+        let sent = try point(of: frame)
+        XCTAssertEqual(sent.lat, gate.lat)
+        XCTAssertEqual(sent.lon, gate.lon)
+        XCTAssertEqual(sent.hae, gate.alt)
+        XCTAssertEqual(sent.ce, 9999, "a known position, not 9999999")
+        XCTAssertEqual(sent.le, 9999)
+        XCTAssertEqual(try XCTUnwrap(try event(of: frame).first("remarks")).text, "Down and need help",
+                       "and it does not say the position is unknown")
+        XCTAssertEqual(beacon.emergencyState.lastPosition, gate)
+    }
+
+    func testTheFirstFrameAResumedAlertSendsWhenALinkComesUpIsFromItsSavedPosition() throws {
+        // The bug: the link comes up before the phone has a fix, and the alert, which has the same uid
+        // as the one the server holds, replaced the good position with 0,0.
+        beacon.restore(savedEmergency(format: 2, position: gate))
+
+        connectAndWait()
+
+        waitUntil("the resumed alert to reach the server") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let sent = try point(of: frames(ofType: "b-a-o-tbl").first)
+        XCTAssertEqual(sent.lat, gate.lat)
+        XCTAssertEqual(sent.lon, gate.lon)
+        XCTAssertEqual(sent.ce, 9999)
+        XCTAssertEqual(sent.le, 9999)
+    }
+
+    func testARestoredCancelGoesOutFromTheSavedPosition() throws {
+        var owed = EmergencyState.awaitingCancel
+        owed.lastPosition = gate
+        beacon.restore(owed)
+
+        connectAndWait()
+
+        waitUntil("the cancel") { !frames(ofType: "b-a-o-can").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-can").first)
+        let sent = try point(of: frame)
+        XCTAssertEqual(sent.lat, gate.lat)
+        XCTAssertEqual(sent.lon, gate.lon)
+        XCTAssertEqual(sent.ce, 9999)
+        XCTAssertEqual(sent.le, 9999)
+        XCTAssertEqual(try event(of: frame).first("emergency")?.attributes["cancel"], "true")
+        XCTAssertTrue(frames(ofType: "b-a-o-tbl").isEmpty, "a cancel that is owed sends no alert")
+    }
+
+    func testARestoredEmergencyWithNoSavedPositionAndNoFixStillSendsTheUnknownPosition() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+
+        beacon.restore(savedEmergency(format: 2))   // never sent from anywhere
+
+        waitUntil("the resumed alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-tbl").first)
+        let sent = try point(of: frame)
+        XCTAssertEqual(sent.lat, 0)
+        XCTAssertEqual(sent.lon, 0)
+        XCTAssertEqual(sent.ce, 9_999_999)
+        XCTAssertEqual(sent.le, 9_999_999)
+        XCTAssertEqual(try XCTUnwrap(try event(of: frame).first("remarks")).text, "Down and need help (position unknown, no GPS fix yet)")
+        XCTAssertNil(beacon.emergencyState.lastPosition, "0,0 is not saved as a position")
+    }
+
+    func testANewEmergencyDoesNotInheritTheOldOnesSavedPosition() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+        beacon.restore(savedEmergency(format: 2, position: gate))
+        waitUntil("the resumed alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        beacon.cancelEmergency()
+        waitUntil("the cancel") { !frames(ofType: "b-a-o-can").isEmpty }
+        XCTAssertNil(beacon.emergencyState.lastPosition, "an ended emergency keeps nothing")
+
+        beacon.activateEmergency(type: .inContact)   // a new emergency, and the phone still has no fix
+
+        XCTAssertTrue(beacon.emergencyState.isActive)
+        XCTAssertNil(beacon.emergencyState.lastPosition, "it starts without a saved position")
+        waitUntil("the new alert") { !frames(ofType: "b-a-o-opn").isEmpty }
+        let sent = try point(of: frames(ofType: "b-a-o-opn").first)
+        XCTAssertEqual(sent.lat, 0, "not from the gate: that was the old emergency's")
+        XCTAssertEqual(sent.ce, 9_999_999)
+        XCTAssertNil(beacon.emergencyState.lastPosition)
+        XCTAssertNil(try XCTUnwrap(savedState).lastPosition)
+    }
+
+    func testANewEmergencyAfterACancelThatWasOwedDoesNotInheritItsPosition() throws {
+        var owed = EmergencyState.awaitingCancel
+        owed.lastPosition = gate
+        beacon.restore(owed)
+
+        beacon.activateEmergency(type: .alert911)   // a new emergency drops the owed cancel, and its position
+
+        XCTAssertNil(beacon.emergencyState.cancelPending)
+        XCTAssertNil(beacon.emergencyState.lastPosition)
+        connectAndWait()
+        beacon.sendEmergencyBroadcast()
+        waitUntil("the new alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let sent = try point(of: frames(ofType: "b-a-o-tbl").first)
+        XCTAssertEqual(sent.lat, 0)
+        XCTAssertEqual(sent.ce, 9_999_999)
+        XCTAssertTrue(frames(ofType: "b-a-o-can").isEmpty)
+    }
+
+    func testALiveFixThatArrivesLaterWinsOverTheSavedPosition() throws {
+        connectAndWait()
+        waitUntil("the app to publish the link") { service.isConnected }
+        beacon.restore(savedEmergency(format: 2, position: gate))
+        waitUntil("the resumed alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        XCTAssertEqual(try point(of: frames(ofType: "b-a-o-tbl").first).lat, gate.lat)
+
+        beacon.liveFix = fix(bridge)   // the phone gets its fix
+        beacon.sendEmergencyBroadcast()
+
+        waitUntil("the next alert") { frames(ofType: "b-a-o-tbl").count >= 2 }
+        let sent = try point(of: frames(ofType: "b-a-o-tbl")[1])
+        XCTAssertEqual(sent.lat, bridge.lat)
+        XCTAssertEqual(sent.lon, bridge.lon)
+        XCTAssertEqual(beacon.emergencyState.lastPosition, bridge, "and that is the position that is saved now")
+        XCTAssertEqual(try XCTUnwrap(savedState).lastPosition, bridge)
+    }
+
+    func testThePositionSeenInThisRunBeatsTheSavedOne() throws {
+        beacon.restore(savedEmergency(format: 2, position: gate))
+        beacon.liveFix = fix(bridge)
+        XCTAssertFalse(beacon.sendEmergencyBroadcast(), "no server to give it to, but the phone saw where it is")
+        beacon.liveFix = { nil }       // and the fix is lost again
+
+        connectAndWait()               // a link comes up: the alert goes out
+
+        waitUntil("the alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let sent = try point(of: frames(ofType: "b-a-o-tbl").first)
+        XCTAssertEqual(sent.lat, bridge.lat, "the last position seen in this run, not the saved one")
+        XCTAssertEqual(sent.lon, bridge.lon)
+    }
+
+    func testACancelThatNoServerTookKeepsTheFreshestPositionForAfterARestart() throws {
+        beacon.liveFix = fix(gate)
+        connectAndWait()
+        beacon.activateEmergency(type: .alert911)
+        waitUntil("the alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        service.disconnect()
+        waitUntil("the link to go down") { !service.isConnectedTo(serverId: record.id) }
+        beacon.liveFix = fix(bridge)   // the operator has moved since the last alert
+
+        beacon.cancelEmergency()
+
+        XCTAssertEqual(beacon.emergencyState.cancelPending, true)
+        XCTAssertEqual(beacon.emergencyState.lastPosition, bridge)
+        XCTAssertEqual(try XCTUnwrap(savedState).lastPosition, bridge, "so a restart sends the cancel from here")
+    }
 }
 
 // MARK: - The saved state
@@ -630,6 +852,30 @@ final class EmergencyStateTests: XCTestCase {
         XCTAssertEqual(again.cancelPending, true)
         XCTAssertEqual(again.format, 2)
         XCTAssertFalse(again.isActive)
+    }
+
+    func testAStateSavedBeforeThePositionExistedDecodesWithNoneAndIsReadAsBefore() throws {
+        // Written by the build before the position was kept: a format, a count, no "lastPosition".
+        let old = #"{"isActive":true,"type":"911 Alert","message":"EMERGENCY - NEED 911","activatedAt":800000000,"broadcastCount":3,"format":2}"#
+
+        let state = try JSONDecoder().decode(EmergencyState.self, from: Data(old.utf8))
+
+        XCTAssertNil(state.lastPosition)
+        XCTAssertEqual(state.format, 2)
+        XCTAssertEqual(EmergencyState.restoring(state), EmergencyRestore(state: state, resume: true, retryCancel: false, note: nil))
+    }
+
+    func testAPositionSurvivesBeingSavedAndRead() throws {
+        var state = EmergencyState.awaitingCancel
+        state.lastPosition = EmergencyPosition(lat: 47.6588, lon: -117.4260, alt: 560)
+
+        let again = try JSONDecoder().decode(EmergencyState.self, from: JSONEncoder().encode(state))
+
+        XCTAssertEqual(again, state)
+        XCTAssertEqual(again.lastPosition, EmergencyPosition(lat: 47.6588, lon: -117.4260, alt: 560))
+        XCTAssertEqual(again.cancelPending, true)
+        XCTAssertNil(EmergencyState.inactive.lastPosition)
+        XCTAssertNil(EmergencyState.awaitingCancel.lastPosition)
     }
 
     func testAnInactiveStateOwesNothingAndAPendingOneIsNotActive() {
@@ -722,6 +968,26 @@ final class EmergencyRestoreRuleTests: XCTestCase {
         XCTAssertTrue(result.resume)
         XCTAssertFalse(result.retryCancel)
         XCTAssertNil(result.state.cancelPending)
+    }
+
+    func testTheRuleKeepsTheSavedPositionOfWhatItKeepsAndDropsItWithWhatItClears() {
+        let place = EmergencyPosition(lat: 47.6588, lon: -117.4260, alt: 560)
+
+        var resumed = saved(format: 2)
+        resumed.lastPosition = place
+        XCTAssertEqual(EmergencyState.restoring(resumed).state.lastPosition, place)
+
+        var resumedByCount = saved(format: nil, count: 3)
+        resumedByCount.lastPosition = place
+        XCTAssertEqual(EmergencyState.restoring(resumedByCount).state.lastPosition, place)
+
+        var owed = EmergencyState.awaitingCancel
+        owed.lastPosition = place
+        XCTAssertEqual(EmergencyState.restoring(owed).state.lastPosition, place)
+
+        var leftover = saved(format: nil, count: 0)
+        leftover.lastPosition = place
+        XCTAssertNil(EmergencyState.restoring(leftover).state.lastPosition, "a cleared leftover keeps nothing")
     }
 
     func testTheOperatorIsAskedToLookOnlyWhenThereIsSomethingToDo() {
