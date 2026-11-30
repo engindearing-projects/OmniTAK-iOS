@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Time Sensitive notifications: a teammate's emergency alert is shown through a Focus
+	     and is not held for the notification summary. A critical alert, which also sounds on a
+	     silenced phone, needs Apple's Critical Alerts entitlement, which the app does not have. -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
+</dict>
+</plist>

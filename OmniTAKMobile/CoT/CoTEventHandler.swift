@@ -477,8 +477,12 @@ class CoTEventHandler: ObservableObject {
         if let message = alert.message {
             content.body += " - \(message)"
         }
-        content.sound = .defaultCritical
-        content.interruptionLevel = .critical
+        // Time Sensitive (entitlement in OmniTAKMobile.entitlements): the alert is shown through a
+        // Focus and is not held for the notification summary. It was marked critical, which iOS
+        // ignores without Apple's Critical Alerts entitlement, so it arrived as an ordinary
+        // notification. The silent switch still mutes its sound; only a critical alert sounds then.
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
 
         deliver(UNNotificationRequest(identifier: Self.emergencyNotificationID(uid: alert.uid), content: content, trigger: nil), kind: "emergency")
     }
