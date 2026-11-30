@@ -8,11 +8,74 @@
 //  "TAKService not configured": the screen said the emergency was active and
 //  nothing was sent, not the alert and not its cancellation.
 //
+//  What it sends has to be what ATAK and TAK Server expect of an alert. A TAK
+//  Server stores an alert under its event uid and repeats it to every client
+//  until a cancel arrives with the same uid and cancel="true"; ATAK drops an
+//  alert that has no <link>. So one operator has one alert, named
+//  <own position uid>-9-1-1 in every broadcast and in the cancel.
+//
+//  A cancel has three cases. Nothing was ever sent for the emergency: it ends at once and
+//  nothing is sent. A server takes the cancel: it ends. No server takes it: the emergency is
+//  over on the phone, no alert is sent again, and the cancel is kept and retried until a server
+//  takes it, because a server may be repeating the alert until then.
+//
 //  These tests never call configure, the same as the app.
 //
 
 import XCTest
+import CoreLocation
 @testable import OmniTAK
+
+// MARK: - Reading a CoT event
+
+/// A CoT event read with an XML parser, so a test checks what a receiver would see and not how the
+/// text happens to be spelled.
+final class EmergencyXML: NSObject, XMLParserDelegate {
+
+    struct Element {
+        let name: String
+        let attributes: [String: String]
+        var text = ""
+    }
+
+    /// Every element, in document order.
+    private(set) var elements: [Element] = []
+    private var open: [Int] = []
+
+    /// nil when `xml` is not well-formed.
+    init?(_ xml: String) {
+        super.init()
+        let parser = XMLParser(data: Data(xml.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
+        parser.delegate = self
+        guard parser.parse() else { return nil }
+    }
+
+    func first(_ name: String) -> Element? {
+        elements.first { $0.name == name }
+    }
+
+    /// The names of the elements inside `<detail>`, in order.
+    var detailChildren: [String] {
+        guard let start = elements.firstIndex(where: { $0.name == "detail" }) else { return [] }
+        return elements[(start + 1)...].map { $0.name }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        elements.append(Element(name: elementName, attributes: attributeDict))
+        open.append(elements.count - 1)
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if let index = open.last { elements[index].text += string }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        _ = open.popLast()
+    }
+}
+
+// MARK: - The service, against a loopback server
 
 final class EmergencyBeaconServiceTests: XCTestCase {
 
@@ -25,9 +88,10 @@ final class EmergencyBeaconServiceTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        // The emergency state is saved across launches. A test host that was
-        // left with one active must not start from it.
-        beacon.cancelEmergency()
+        // The emergency state is saved across launches. A test host that was left with one active
+        // must not start from it. (A cancel would not do: with no server connected a cancel does
+        // not end an emergency.)
+        beacon.discardEmergency()
         service.disconnect()
         originalLookup = service.serverLookup
         originalEnabled = service.enabledServers
@@ -41,7 +105,7 @@ final class EmergencyBeaconServiceTests: XCTestCase {
     }
 
     override func tearDown() {
-        beacon.cancelEmergency()
+        beacon.discardEmergency()
         service.disconnect()
         service.serverLookup = originalLookup
         service.enabledServers = originalEnabled
@@ -51,6 +115,10 @@ final class EmergencyBeaconServiceTests: XCTestCase {
         super.tearDown()
     }
 
+    private var selfUID: String { PositionBroadcastService.shared.userUID }
+    private var alertUID: String { selfUID + "-9-1-1" }
+    private var callsign: String { PositionBroadcastService.shared.userCallsign }
+
     private func frames(ofType type: String) -> [LoopbackTAKServer.Frame] {
         server.allFrames.filter { $0.type == type }
     }
@@ -59,6 +127,23 @@ final class EmergencyBeaconServiceTests: XCTestCase {
         service.connectToServer(record)
         waitUntil("the link to come up") { service.isConnectedTo(serverId: record.id) }
     }
+
+    /// The emergency as it is saved on disk now.
+    private var savedState: EmergencyState? {
+        UserDefaults.standard.data(forKey: EmergencyBeaconService.userDefaultsKey)
+            .flatMap { try? JSONDecoder().decode(EmergencyState.self, from: $0) }
+    }
+
+    private func emergencyFrames() -> [LoopbackTAKServer.Frame] {
+        server.allFrames.filter { ($0.type ?? "").hasPrefix("b-a-o-") }
+    }
+
+    private func event(of frame: LoopbackTAKServer.Frame?, file: StaticString = #filePath, line: UInt = #line) throws -> EmergencyXML {
+        let raw = try XCTUnwrap(frame, "no frame", file: file, line: line).raw
+        return try XCTUnwrap(EmergencyXML(raw), "not well-formed XML: \(raw)", file: file, line: line)
+    }
+
+    // MARK: - Reaching the server
 
     func testAnAlertReachesTheServerWithoutTheServiceEverBeingConfigured() {
         connectAndWait()
@@ -70,7 +155,7 @@ final class EmergencyBeaconServiceTests: XCTestCase {
         XCTAssertEqual(alert?.raw.contains("<emergency type=\"911 Alert\">"), true, alert?.raw ?? "no alert frame")
         XCTAssertTrue(beacon.emergencyState.isActive)
         XCTAssertGreaterThanOrEqual(beacon.emergencyState.broadcastCount, 1)
-        XCTAssertNotEqual(beacon.lastBroadcastStatus, "Error: TAKService not configured")
+        XCTAssertTrue(beacon.lastBroadcastStatus.hasPrefix("Broadcast #1 sent"), beacon.lastBroadcastStatus)
     }
 
     func testCancellingTellsTheServer() {
@@ -82,5 +167,397 @@ final class EmergencyBeaconServiceTests: XCTestCase {
 
         waitUntil("the cancellation to reach the server") { !frames(ofType: EmergencyType.cancel.cotType).isEmpty }
         XCTAssertFalse(beacon.emergencyState.isActive)
+    }
+
+    // MARK: - The alert
+
+    func testTheAlertIsInTheFormATAKAndTAKServerExpect() throws {
+        connectAndWait()
+
+        beacon.activateEmergency(type: .alert911, message: "Down and need help")
+
+        waitUntil("the 911 alert to reach the server") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-tbl").first)
+        let alert = try event(of: frame)
+
+        XCTAssertEqual(frame.uid, alertUID, "the uid is the operator's own, and -9-1-1")
+        let link = try XCTUnwrap(alert.first("link"), "ATAK drops an alert without a link")
+        XCTAssertEqual(link.attributes["uid"], selfUID)
+        XCTAssertEqual(link.attributes["type"], PositionBroadcastService.selfCoTType)
+        XCTAssertEqual(link.attributes["relation"], "p-p")
+        XCTAssertEqual(alert.first("contact")?.attributes["callsign"], callsign + "-Alert")
+        let emergency = try XCTUnwrap(alert.first("emergency"))
+        XCTAssertEqual(emergency.attributes["type"], "911 Alert")
+        XCTAssertNil(emergency.attributes["cancel"])
+        XCTAssertEqual(emergency.text, callsign)
+        XCTAssertTrue(try XCTUnwrap(alert.first("remarks")).text.hasPrefix("Down and need help"))
+        XCTAssertEqual(alert.detailChildren, ["link", "contact", "emergency", "remarks"],
+                       "no team group, no status, no takv: this is not a position report")
+    }
+
+    func testTheLinkNamesTheOperatorsOwnPositionReport() throws {
+        // What the app really sends as its own position, and what the alert links back to.
+        let report = PositionBroadcastService.shared.generateSelfSACoT(location: CLLocation(latitude: 47.6588, longitude: -117.4260))
+        let alert = EmergencyBeaconService.buildCoT(
+            type: .alert911, message: "m", callsign: callsign, selfUID: selfUID,
+            latitude: 47.6588, longitude: -117.4260, altitude: 0, positionKnown: true)
+
+        let link = try XCTUnwrap(EmergencyXML(alert)?.first("link"))
+
+        XCTAssertEqual(link.attributes["type"], TAKPing.eventType(of: report))
+        XCTAssertEqual(link.attributes["uid"], TAKPing.eventUID(of: report))
+    }
+
+    func testEveryBroadcastOfOneEmergencyCarriesTheSameUid() {
+        connectAndWait()
+        beacon.activateEmergency(type: .alert911)
+        waitUntil("the first alert") { frames(ofType: "b-a-o-tbl").count >= 1 }
+
+        // The 30 s timer's tick, without the wait.
+        beacon.sendEmergencyBroadcast()
+
+        waitUntil("the second alert") { frames(ofType: "b-a-o-tbl").count >= 2 }
+        let uids = frames(ofType: "b-a-o-tbl").compactMap { $0.uid }
+        XCTAssertEqual(Set(uids), [alertUID], "one operator, one alert: the server updates it in place")
+        XCTAssertEqual(beacon.emergencyState.broadcastCount, uids.count)
+    }
+
+    func testInContactIsSentAsATAKSendsIt() throws {
+        connectAndWait()
+
+        beacon.activateEmergency(type: .inContact)
+
+        waitUntil("the In Contact alert") { !frames(ofType: "b-a-o-opn").isEmpty }
+        let alert = try event(of: frames(ofType: "b-a-o-opn").first)
+        XCTAssertEqual(alert.first("emergency")?.attributes["type"], "In Contact")
+        XCTAssertEqual(frames(ofType: "b-a-o-opn").first?.uid, alertUID)
+        XCTAssertTrue(frames(ofType: "a-f-G-U-C-I").isEmpty, "not a friendly infantry unit")
+    }
+
+    func testTheGeneralAlertIsSentAsRingTheBell() throws {
+        connectAndWait()
+
+        beacon.activateEmergency(type: .alert)
+
+        waitUntil("the general alert") { !frames(ofType: "b-a-o-pan").isEmpty }
+        let alert = try event(of: frames(ofType: "b-a-o-pan").first)
+        XCTAssertEqual(alert.first("emergency")?.attributes["type"], "Ring The Bell")
+        XCTAssertEqual(frames(ofType: "b-a-o-pan").first?.uid, alertUID)
+        XCTAssertTrue(frames(ofType: "b-a-o-tbl").isEmpty, "it is no longer a 911 alert")
+        XCTAssertEqual(EmergencyType.alert.displayName, "Alert", "the screen still calls it Alert")
+    }
+
+    // MARK: - The cancel
+
+    func testTheCancelEndsTheSameAlert() throws {
+        connectAndWait()
+        beacon.activateEmergency(type: .alert911)
+        waitUntil("the 911 alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+
+        beacon.cancelEmergency()
+
+        waitUntil("the cancel") { !frames(ofType: "b-a-o-can").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-can").first)
+        XCTAssertEqual(frame.uid, alertUID, "the same uid as the alert, which is how the server finds it")
+        let cancel = try event(of: frame)
+        let emergency = try XCTUnwrap(cancel.first("emergency"))
+        XCTAssertEqual(emergency.attributes["cancel"], "true")
+        XCTAssertNil(emergency.attributes["type"])
+        XCTAssertEqual(emergency.text, callsign)
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertFalse(beacon.isBroadcasting)
+        XCTAssertTrue(beacon.lastBroadcastStatus.hasPrefix("Cancel sent"), beacon.lastBroadcastStatus)
+    }
+
+    func testActivatingSavesTheFormatThatSentIt() throws {
+        connectAndWait()
+
+        beacon.activateEmergency(type: .alert911)
+
+        XCTAssertEqual(EmergencyState.currentFormat, 2)
+        XCTAssertEqual(beacon.emergencyState.format, 2)
+        XCTAssertEqual(try XCTUnwrap(savedState).format, 2)
+    }
+
+    func testACancelBeforeAnythingWasSentEndsItAtOnceAndSendsNothing() throws {
+        // No server is connected, so the alert is never handed to anyone: nothing to cancel anywhere.
+        beacon.activateEmergency(type: .alert911)
+        XCTAssertEqual(beacon.emergencyState.broadcastCount, 0)
+
+        beacon.cancelEmergency()
+
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertNil(beacon.emergencyState.cancelPending, "no cancel is owed: nothing went out")
+        XCTAssertFalse(beacon.isBroadcasting)
+        XCTAssertFalse(beacon.isRetryingCancel)
+        XCTAssertEqual(beacon.lastBroadcastStatus, EmergencyBeaconService.neverSentStatus)
+        XCTAssertEqual(savedState, .inactive)
+
+        // And a link coming up later has nothing to send.
+        connectAndWait()
+        observe(for: 1)
+        XCTAssertTrue(emergencyFrames().isEmpty, "no alert and no cancel")
+    }
+
+    func testACancelAServerTakesEndsTheEmergency() throws {
+        connectAndWait()
+        beacon.activateEmergency(type: .alert911)
+        waitUntil("the 911 alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+
+        beacon.cancelEmergency()
+
+        waitUntil("the cancel") { !frames(ofType: "b-a-o-can").isEmpty }
+        XCTAssertFalse(beacon.emergencyState.isActive)
+        XCTAssertNil(beacon.emergencyState.cancelPending)
+        XCTAssertFalse(beacon.isBroadcasting)
+        XCTAssertFalse(beacon.isRetryingCancel)
+        XCTAssertTrue(beacon.lastBroadcastStatus.hasPrefix("Cancel sent at"), beacon.lastBroadcastStatus)
+        XCTAssertEqual(savedState, .inactive)
+    }
+
+    func testACancelNoServerTookIsKeptAndGoesOutWhenALinkComesUp() throws {
+        connectAndWait()
+        beacon.activateEmergency(type: .alert911)
+        waitUntil("the 911 alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        let alertsSent = frames(ofType: "b-a-o-tbl").count
+        service.disconnect()
+        waitUntil("the link to go down") { !service.isConnectedTo(serverId: record.id) }
+
+        beacon.cancelEmergency()
+
+        // The emergency is over on the phone, and the cancel is owed.
+        XCTAssertFalse(beacon.emergencyState.isActive, "the operator can raise a new alert")
+        XCTAssertEqual(beacon.emergencyState.cancelPending, true)
+        XCTAssertFalse(beacon.isBroadcasting, "no alert is sent again")
+        XCTAssertTrue(beacon.isRetryingCancel)
+        XCTAssertEqual(beacon.lastBroadcastStatus, "Cancelled. The cancel will be sent when a server connection is back.")
+        XCTAssertEqual(beacon.lastBroadcastStatus, EmergencyBeaconService.cancelPendingStatus)
+        XCTAssertEqual(try XCTUnwrap(savedState).cancelPending, true, "saved, so a restart does not forget it")
+        XCTAssertFalse(try XCTUnwrap(savedState).isActive)
+
+        // Neither the 30 s tick nor a retry with no link sends an alert, or ends the wait.
+        XCTAssertFalse(beacon.sendEmergencyBroadcast())
+        XCTAssertFalse(beacon.retryPendingCancel())
+        XCTAssertEqual(beacon.emergencyState.cancelPending, true)
+
+        // A link comes up: the cancel goes out, with the uid of the alert.
+        connectAndWait()
+        waitUntil("the cancel to reach the server") { !frames(ofType: "b-a-o-can").isEmpty }
+        let frame = try XCTUnwrap(frames(ofType: "b-a-o-can").first)
+        XCTAssertEqual(frame.uid, alertUID)
+        XCTAssertEqual(try event(of: frame).first("emergency")?.attributes["cancel"], "true")
+        XCTAssertEqual(frames(ofType: "b-a-o-tbl").count, alertsSent, "no alert went out between the cancel and the cancel")
+        XCTAssertNil(beacon.emergencyState.cancelPending)
+        XCTAssertFalse(beacon.isRetryingCancel)
+        XCTAssertTrue(beacon.lastBroadcastStatus.hasPrefix("Cancel sent at"), beacon.lastBroadcastStatus)
+        XCTAssertEqual(savedState, .inactive)
+    }
+
+    func testNoAlertFollowsACancel() throws {
+        connectAndWait()
+        beacon.activateEmergency(type: .alert911)
+        waitUntil("the 911 alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        beacon.cancelEmergency()
+        waitUntil("the cancel") { !frames(ofType: "b-a-o-can").isEmpty }
+        let alertsSent = frames(ofType: "b-a-o-tbl").count
+
+        XCTAssertFalse(beacon.sendEmergencyBroadcast(), "the tick of a cancelled emergency sends nothing")
+
+        observe(for: 1)
+        XCTAssertEqual(frames(ofType: "b-a-o-tbl").count, alertsSent)
+    }
+
+    func testANewEmergencyWhileACancelIsPendingClearsIt() throws {
+        connectAndWait()
+        beacon.activateEmergency(type: .alert911)
+        waitUntil("the 911 alert") { !frames(ofType: "b-a-o-tbl").isEmpty }
+        service.disconnect()
+        waitUntil("the link to go down") { !service.isConnectedTo(serverId: record.id) }
+        beacon.cancelEmergency()
+        XCTAssertEqual(beacon.emergencyState.cancelPending, true)
+
+        beacon.activateEmergency(type: .inContact)
+
+        XCTAssertTrue(beacon.emergencyState.isActive)
+        XCTAssertNil(beacon.emergencyState.cancelPending, "the pending cancel is dropped")
+        XCTAssertFalse(beacon.isRetryingCancel)
+        XCTAssertTrue(beacon.isBroadcasting)
+        XCTAssertNil(try XCTUnwrap(savedState).cancelPending)
+
+        // The link comes back: what goes out is the new alert, under the same uid, and no cancel.
+        connectAndWait()
+        beacon.sendEmergencyBroadcast()
+        waitUntil("the new alert") { !frames(ofType: "b-a-o-opn").isEmpty }
+        observe(for: 1)
+        XCTAssertEqual(frames(ofType: "b-a-o-opn").first?.uid, alertUID)
+        XCTAssertTrue(frames(ofType: "b-a-o-can").isEmpty, "the old cancel must not end the new alert")
+    }
+}
+
+// MARK: - The saved state
+
+final class EmergencyStateTests: XCTestCase {
+
+    func testAStateSavedBeforeTheFieldsExistedDecodesWithNeither() throws {
+        // Written the way the first builds wrote it: no "format" and no "cancelPending" key.
+        let old = #"{"isActive":true,"type":"911 Alert","message":"EMERGENCY - NEED 911","activatedAt":800000000,"broadcastCount":3}"#
+
+        let state = try JSONDecoder().decode(EmergencyState.self, from: Data(old.utf8))
+
+        XCTAssertNil(state.format)
+        XCTAssertNil(state.cancelPending)
+        XCTAssertTrue(state.isActive)
+        XCTAssertEqual(state.broadcastCount, 3)
+    }
+
+    func testTheFormatAndAPendingCancelSurviveBeingSavedAndRead() throws {
+        var state = EmergencyState.awaitingCancel
+        state.format = EmergencyState.currentFormat
+
+        let again = try JSONDecoder().decode(EmergencyState.self, from: JSONEncoder().encode(state))
+
+        XCTAssertEqual(again, state)
+        XCTAssertEqual(again.cancelPending, true)
+        XCTAssertEqual(again.format, 2)
+        XCTAssertFalse(again.isActive)
+    }
+
+    func testAnInactiveStateOwesNothingAndAPendingOneIsNotActive() {
+        XCTAssertNil(EmergencyState.inactive.cancelPending)
+        XCTAssertNil(EmergencyState.inactive.format)
+        XCTAssertEqual(EmergencyState.awaitingCancel.cancelPending, true)
+        XCTAssertFalse(EmergencyState.awaitingCancel.isActive)
+        XCTAssertEqual(EmergencyState.awaitingCancel.broadcastCount, 0)
+    }
+}
+
+// MARK: - What the CoT says, with nothing else involved
+
+final class EmergencyCoTTests: XCTestCase {
+
+    private let time = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func build(
+        _ type: EmergencyType,
+        message: String = "Down and need help",
+        callsign: String = "ALPHA-1",
+        selfUID: String = "IOS-1234",
+        known: Bool = true
+    ) -> String {
+        EmergencyBeaconService.buildCoT(
+            type: type, message: message, callsign: callsign, selfUID: selfUID,
+            latitude: 47.6588, longitude: -117.4260, altitude: 560, positionKnown: known, time: time)
+    }
+
+    private func parse(_ xml: String, file: StaticString = #filePath, line: UInt = #line) throws -> EmergencyXML {
+        try XCTUnwrap(EmergencyXML(xml), "not well-formed XML: \(xml)", file: file, line: line)
+    }
+
+    func testTheUidIsTheOperatorsOwnAndNineOneOne() throws {
+        XCTAssertEqual(EmergencyBeaconService.alertUID(selfUID: "IOS-1234"), "IOS-1234-9-1-1")
+        for type in EmergencyType.allCases {
+            XCTAssertEqual(try parse(build(type)).first("event")?.attributes["uid"], "IOS-1234-9-1-1", type.rawValue)
+        }
+    }
+
+    func testTheSameInputsMakeTheSameXML() {
+        XCTAssertEqual(build(.alert911), build(.alert911))
+        XCTAssertEqual(build(.cancel), build(.cancel))
+    }
+
+    func testAnAlertHasTheLinkTheContactTheEmergencyAndTheMessage() throws {
+        let alert = try parse(build(.alert911))
+
+        XCTAssertEqual(alert.first("event")?.attributes["type"], "b-a-o-tbl")
+        XCTAssertEqual(alert.first("event")?.attributes["how"], "h-g-i-g-o")
+        XCTAssertEqual(alert.first("link")?.attributes, ["uid": "IOS-1234", "type": "a-f-G-U-C", "relation": "p-p"])
+        XCTAssertEqual(alert.first("contact")?.attributes, ["callsign": "ALPHA-1-Alert"])
+        XCTAssertEqual(alert.first("emergency")?.attributes, ["type": "911 Alert"])
+        XCTAssertEqual(alert.first("emergency")?.text, "ALPHA-1")
+        XCTAssertEqual(alert.first("remarks")?.text, "Down and need help")
+        XCTAssertEqual(alert.detailChildren, ["link", "contact", "emergency", "remarks"])
+    }
+
+    func testTheCancelIsTheEmergencyElementAndNothingElse() throws {
+        let cancel = try parse(build(.cancel))
+
+        XCTAssertEqual(cancel.first("event")?.attributes["type"], "b-a-o-can")
+        XCTAssertEqual(cancel.first("event")?.attributes["uid"], "IOS-1234-9-1-1")
+        XCTAssertEqual(cancel.first("emergency")?.attributes, ["cancel": "true"], "cancel=\"true\" and no type")
+        XCTAssertEqual(cancel.first("emergency")?.text, "ALPHA-1")
+        XCTAssertEqual(cancel.detailChildren, ["emergency"])
+    }
+
+    func testEachTypeHasItsCoTTypeAndItsWireDescription() throws {
+        let table: [(EmergencyType, String, String?)] = [
+            (.alert911, "b-a-o-tbl", "911 Alert"),
+            (.inContact, "b-a-o-opn", "In Contact"),
+            (.alert, "b-a-o-pan", "Ring The Bell"),
+            (.cancel, "b-a-o-can", nil),
+        ]
+        for (type, cotType, description) in table {
+            XCTAssertEqual(type.cotType, cotType, type.rawValue)
+            XCTAssertEqual(type.wireDescription, description, type.rawValue)
+            let event = try parse(build(type))
+            XCTAssertEqual(event.first("event")?.attributes["type"], cotType, type.rawValue)
+            XCTAssertEqual(event.first("emergency")?.attributes["type"], description, type.rawValue)
+        }
+    }
+
+    func testTheSavedNamesAndTheScreenLabelsAreUnchanged() {
+        // The rawValue is saved with the emergency and read back by the screen: it must not move.
+        XCTAssertEqual(EmergencyType.allCases.map { $0.rawValue }, ["911 Alert", "In Contact", "Alert", "Cancel"])
+        XCTAssertEqual(EmergencyType.allCases.map { $0.displayName }, ["911 Emergency", "In Contact", "Alert", "Cancel Emergency"])
+        for type in EmergencyType.allCases {
+            XCTAssertEqual(EmergencyType(rawValue: type.rawValue), type)
+        }
+    }
+
+    func testAKnownPositionIsSentWithItsAccuracyAndNoRemark() throws {
+        let alert = try parse(build(.alert911, known: true))
+
+        let point = try XCTUnwrap(alert.first("point"))
+        XCTAssertEqual(Double(point.attributes["lat"] ?? ""), 47.6588)
+        XCTAssertEqual(Double(point.attributes["lon"] ?? ""), -117.4260)
+        XCTAssertEqual(Double(point.attributes["ce"] ?? ""), 9999)
+        XCTAssertEqual(Double(point.attributes["le"] ?? ""), 9999)
+        XCTAssertEqual(alert.first("remarks")?.text, "Down and need help")
+    }
+
+    func testAnUnknownPositionIsMarkedAndTheRemarksSayWithoutANonASCIICharacter() throws {
+        let xml = build(.alert911, known: false)
+        let alert = try parse(xml)
+
+        let point = try XCTUnwrap(alert.first("point"))
+        XCTAssertEqual(Double(point.attributes["ce"] ?? ""), 9_999_999)
+        XCTAssertEqual(Double(point.attributes["le"] ?? ""), 9_999_999)
+        XCTAssertEqual(alert.first("remarks")?.text, "Down and need help (position unknown, no GPS fix yet)")
+        XCTAssertTrue(xml.unicodeScalars.allSatisfy { $0.isASCII }, "nothing but ASCII goes on the wire")
+    }
+
+    func testTheEventGoesStaleAfterTwoMinutes() throws {
+        let event = try XCTUnwrap(try parse(build(.alert911)).first("event"))
+
+        let start = try XCTUnwrap(CoTXMLBuilder.timestampFormatter.date(from: event.attributes["time"] ?? ""))
+        let stale = try XCTUnwrap(CoTXMLBuilder.timestampFormatter.date(from: event.attributes["stale"] ?? ""))
+        XCTAssertEqual(start.timeIntervalSince(time), 0, accuracy: 0.001)
+        XCTAssertEqual(stale.timeIntervalSince(start), 120, accuracy: 0.001)
+        XCTAssertEqual(EmergencyBeaconService.broadcastInterval, 30)
+    }
+
+    func testTextFromTheOperatorIsEscaped() throws {
+        let callsign = "A&B <\"x\"> 'y'"
+        let message = "<script>&"
+        for type in [EmergencyType.alert911, .cancel] {
+            let alert = try parse(build(type, message: message, callsign: callsign, selfUID: "IOS-<1>&\""))
+
+            XCTAssertEqual(alert.first("emergency")?.text, callsign, type.rawValue)
+            XCTAssertEqual(alert.first("event")?.attributes["uid"], "IOS-<1>&\"-9-1-1", type.rawValue)
+            if type != .cancel {
+                XCTAssertEqual(alert.first("contact")?.attributes["callsign"], callsign + "-Alert")
+                XCTAssertEqual(alert.first("link")?.attributes["uid"], "IOS-<1>&\"")
+                XCTAssertEqual(alert.first("remarks")?.text, message)
+            }
+        }
     }
 }

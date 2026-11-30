@@ -16,6 +16,11 @@ import UIKit
 class PositionBroadcastService: ObservableObject {
     static let shared = PositionBroadcastService()
 
+    /// The CoT type of the operator's own position report (friendly ground unit combat). An Emergency
+    /// alert links back to the position report by this type and by `userUID`, so the report and the
+    /// alert's link have to name the same one.
+    static let selfCoTType = "a-f-G-U-C"
+
     // MARK: - Published Properties
 
     @Published var isEnabled: Bool = false {
@@ -364,7 +369,8 @@ class PositionBroadcastService: ObservableObject {
 
     // MARK: - CoT Message Generation
 
-    private func generateSelfSACoT(location: CLLocation) -> String {
+    /// The operator's own position report. Internal so a test can check the type it carries.
+    func generateSelfSACoT(location: CLLocation) -> String {
         // Speed in m/s, course in degrees
         let speed = location.speed >= 0 ? location.speed : 0
         let course = location.course >= 0 ? location.course : 0
@@ -388,7 +394,7 @@ class PositionBroadcastService: ObservableObject {
         // CoT type: a-f-G-U-C (friendly ground unit combat)
         return CoTXMLBuilder.buildEvent(
             uid: userUID,
-            type: "a-f-G-U-C",
+            type: Self.selfCoTType,
             how: "m-g",
             staleAfter: staleTime,
             lat: location.coordinate.latitude,

@@ -20,16 +20,34 @@ enum EmergencyType: String, CaseIterable {
     case alert = "Alert"
     case cancel = "Cancel"
 
+    /// The CoT event type TAK Server and ATAK know the alert by. An In Contact alert used to go out as
+    /// `a-f-G-U-C-I`, which other clients plot as a friendly infantry unit, not as an alert.
     var cotType: String {
         switch self {
         case .alert911:
             return "b-a-o-tbl"
         case .inContact:
-            return "a-f-G-U-C-I"
+            return "b-a-o-opn"
         case .alert:
-            return "b-a-o-tbl"
+            return "b-a-o-pan"
         case .cancel:
             return "b-a-o-can"
+        }
+    }
+
+    /// What `<emergency type="...">` says on the wire. It is neither the `rawValue`, which is saved
+    /// with the emergency and used by the screen, nor the label the screen shows: ATAK calls its
+    /// general attention alert "Ring The Bell". nil for a cancel, which says `cancel="true"` instead.
+    var wireDescription: String? {
+        switch self {
+        case .alert911:
+            return "911 Alert"
+        case .inContact:
+            return "In Contact"
+        case .alert:
+            return "Ring The Bell"
+        case .cancel:
+            return nil
         }
     }
 
@@ -88,13 +106,25 @@ enum EmergencyType: String, CaseIterable {
 
 // MARK: - Emergency State
 
-struct EmergencyState: Codable {
+struct EmergencyState: Codable, Equatable {
     var isActive: Bool
     var type: String
     var message: String
     var activatedAt: Date?
     var lastBroadcast: Date?
     var broadcastCount: Int
+
+    /// Which format of emergency wrote this state. This build writes `currentFormat` when an
+    /// emergency is activated. nil in a state that was saved before the field existed.
+    var format: Int? = nil
+
+    /// True while the operator has cancelled an emergency and no server has taken the cancel yet.
+    /// The state is not active then, so no alert is sent, but the cancel still has to go out: a
+    /// server may be repeating the alert until it does. nil in a state saved before the field existed.
+    var cancelPending: Bool? = nil
+
+    /// The format this build writes when an emergency is activated.
+    static let currentFormat = 2
 
     static var inactive: EmergencyState {
         EmergencyState(
@@ -105,6 +135,13 @@ struct EmergencyState: Codable {
             lastBroadcast: nil,
             broadcastCount: 0
         )
+    }
+
+    /// Not active, with a cancel that no server has taken yet.
+    static var awaitingCancel: EmergencyState {
+        var state = EmergencyState.inactive
+        state.cancelPending = true
+        return state
     }
 }
 
@@ -119,9 +156,19 @@ class EmergencyBeaconService: ObservableObject {
     @Published var lastBroadcastStatus: String = ""
 
     // Configuration
-    private let broadcastInterval: TimeInterval = 30 // Broadcast every 30 seconds
-    private let staleTime: TimeInterval = 120 // Message stale after 2 minutes
-    private let userDefaultsKey = "com.omnitak.emergencyState"
+    //
+    // The alert is repeated every 30 s and goes stale after 120 s. A TAK Server repeats a stored
+    // alert by itself until it is cancelled, but a server without that repeater, or a client
+    // that joins late, depends on the phone saying it again.
+    static let broadcastInterval: TimeInterval = 30
+    static let staleTime: TimeInterval = 120
+    static let userDefaultsKey = "com.omnitak.emergencyState"
+
+    /// What `lastBroadcastStatus` says while a cancel is waiting for a server to take it.
+    static let cancelPendingStatus = "Cancelled. The cancel will be sent when a server connection is back."
+
+    /// What it says when an emergency is cancelled before anything was ever sent for it.
+    static let neverSentStatus = "Emergency cancelled. No alert had been sent."
 
     // Services
     private var takService: TAKService?
@@ -158,15 +205,41 @@ class EmergencyBeaconService: ObservableObject {
     private var locationManager: BeaconLocationManager?
     private var broadcastTimer: Timer?
 
+    /// The 30 s retry of a cancel that no server has taken, and the wait for a link to try it on.
+    private var cancelTimer: Timer?
+    private var cancelLinkWatch: LinkWatch?
+
+    /// True while a cancel that no server has taken is being retried. Internal for tests.
+    var isRetryingCancel: Bool { cancelTimer != nil }
+
+    /// Waits for a server link: calls `attempt` each time TAKService reports one (`connectionState`,
+    /// which is derived from the live connections `sendCoT` uses) until it returns true. Letting go
+    /// of it ends the wait.
+    private final class LinkWatch {
+        private var subscription: AnyCancellable?
+
+        init(_ service: TAKService, attempt: @escaping () -> Bool) {
+            subscription = service.$connectionState
+                .map { $0.isConnected }
+                .removeDuplicates()
+                .filter { $0 }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    if attempt() { self?.subscription = nil }
+                }
+        }
+    }
+
     // User info
     // Single operator source (PositionBroadcastService), read at
     // CoT-build time. No cached copy, no divergent default.
     private var userCallsign: String { PositionBroadcastService.shared.userCallsign }
-    private var userUID: String = ""
+
+    /// The uid of the operator's own position report. The alert is named after it, and links to it.
+    private var selfUID: String { PositionBroadcastService.shared.userUID }
 
     private init() {
         loadState()
-        generateUserUID()
     }
 
     // MARK: - Configuration
@@ -181,10 +254,6 @@ class EmergencyBeaconService: ObservableObject {
         }
     }
 
-    private func generateUserUID() {
-        userUID = "EMERGENCY-\(UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString)"
-    }
-
     // MARK: - Emergency Activation
 
     /// - Parameter playSound: false for a hardware trigger (e.g. a speaker-mic
@@ -195,13 +264,18 @@ class EmergencyBeaconService: ObservableObject {
     func activateEmergency(type: EmergencyType, message: String? = nil, playSound: Bool = true) {
         let finalMessage = message ?? type.defaultMessage
 
+        // A cancel that was still waiting to go out is dropped: the alert has the same uid, so the
+        // server simply has an active alert again.
+        stopCancelRetries()
+
         emergencyState = EmergencyState(
             isActive: true,
             type: type.rawValue,
             message: finalMessage,
             activatedAt: Date(),
             lastBroadcast: nil,
-            broadcastCount: 0
+            broadcastCount: 0,
+            format: EmergencyState.currentFormat
         )
 
         saveState()
@@ -218,21 +292,90 @@ class EmergencyBeaconService: ObservableObject {
         print("EMERGENCY ACTIVATED: \(type.displayName) - \(finalMessage)")
     }
 
+    /// The operator cancels. There are three cases:
+    /// - Nothing was ever handed to a server for this emergency: it ends at once and nothing is sent.
+    /// - A server takes the cancel: it ends, and the status says when the cancel was sent.
+    /// - No server takes it: the emergency is over on the phone but the cancel is still owed. It is
+    ///   saved as pending, and retried when a link comes up and every 30 s until a server takes it.
+    /// In every case the phone sends no further alert for this emergency from here on.
     func cancelEmergency() {
         guard emergencyState.isActive else { return }
 
-        // Send cancellation message
-        sendCancellationBroadcast()
-
         stopBroadcasting()
 
+        guard emergencyState.broadcastCount > 0 else {
+            emergencyState = .inactive
+            saveState()
+            lastBroadcastStatus = Self.neverSentStatus
+            provideHapticFeedback(.medium)
+            print("EMERGENCY CANCELLED (nothing had been sent)")
+            return
+        }
+
+        if sendCancellationBroadcast() {
+            finishCancel()
+        } else {
+            emergencyState = .awaitingCancel
+            saveState()
+            lastBroadcastStatus = Self.cancelPendingStatus
+            provideHapticFeedback(.heavy)
+            retryCancelUntilTaken()
+            print("EMERGENCY CANCELLED: the cancel is waiting for a server")
+        }
+    }
+
+    /// A server has the cancel: the emergency is over.
+    private func finishCancel() {
+        stopBroadcasting()
+        stopCancelRetries()
         emergencyState = .inactive
         saveState()
+        lastBroadcastStatus = "Cancel sent at \(formattedTime(Date()))"
 
         // Provide feedback
         provideHapticFeedback(.medium)
 
         print("EMERGENCY CANCELLED")
+    }
+
+    /// One retry of a cancel that no server has taken: the 30 s timer and a link coming up both
+    /// call it. Internal so that a test can drive a retry without waiting. True when a server took
+    /// the cancel.
+    @discardableResult
+    func retryPendingCancel() -> Bool {
+        guard emergencyState.cancelPending == true, !emergencyState.isActive else { return false }
+        guard sendCancellationBroadcast() else { return false }
+        finishCancel()
+        return true
+    }
+
+    private func retryCancelUntilTaken() {
+        stopCancelRetries()
+        cancelTimer = Timer.scheduledTimer(withTimeInterval: Self.broadcastInterval, repeats: true) { [weak self] _ in
+            self?.retryPendingCancel()
+        }
+        cancelLinkWatch = LinkWatch(effectiveTAKService) { [weak self] in
+            // Nothing left to send (a new emergency, or the cancel went out): stop waiting.
+            guard let self = self, self.emergencyState.cancelPending == true else { return true }
+            return self.retryPendingCancel()
+        }
+    }
+
+    private func stopCancelRetries() {
+        cancelTimer?.invalidate()
+        cancelTimer = nil
+        cancelLinkWatch = nil
+    }
+
+    /// Ends the emergency, and any cancel that is owed, on this phone only. No cancel is sent, so a
+    /// server that was given the alert keeps repeating it. For tests, which must never leave an
+    /// emergency or a pending cancel saved.
+    func discardEmergency() {
+        stopBroadcasting()
+        stopCancelRetries()
+        emergencyState = .inactive
+        saveState()
+        lastBroadcastStatus = ""
     }
 
     // MARK: - Broadcasting
@@ -243,11 +386,11 @@ class EmergencyBeaconService: ObservableObject {
         isBroadcasting = true
 
         // Schedule periodic broadcasts
-        broadcastTimer = Timer.scheduledTimer(withTimeInterval: broadcastInterval, repeats: true) { [weak self] _ in
+        broadcastTimer = Timer.scheduledTimer(withTimeInterval: Self.broadcastInterval, repeats: true) { [weak self] _ in
             self?.sendEmergencyBroadcast()
         }
 
-        print("Started emergency broadcasting (interval: \(broadcastInterval)s)")
+        print("Started emergency broadcasting (interval: \(Self.broadcastInterval)s)")
     }
 
     private func stopBroadcasting() {
@@ -258,23 +401,25 @@ class EmergencyBeaconService: ObservableObject {
         print("Stopped emergency broadcasting")
     }
 
-    private func sendEmergencyBroadcast() {
-        guard emergencyState.isActive else { return }
+    /// The timer's tick, and the alert sent on activation. Internal so that a test can drive a
+    /// re-broadcast without waiting `broadcastInterval`. True when a server was given the alert.
+    @discardableResult
+    func sendEmergencyBroadcast() -> Bool {
+        guard emergencyState.isActive else { return false }
         let takService = effectiveTAKService
 
         // Get current location
         let pos = currentCoordinate
-        let latitude = pos.lat
-        let longitude = pos.lon
-        let altitude = pos.alt
 
         // Generate CoT XML
-        let xml = generateEmergencyCoT(
+        let xml = Self.buildCoT(
             type: EmergencyType(rawValue: emergencyState.type) ?? .alert,
             message: emergencyState.message,
-            latitude: latitude,
-            longitude: longitude,
-            altitude: altitude,
+            callsign: userCallsign,
+            selfUID: selfUID,
+            latitude: pos.lat,
+            longitude: pos.lon,
+            altitude: pos.alt,
             positionKnown: pos.known
         )
 
@@ -289,68 +434,91 @@ class EmergencyBeaconService: ObservableObject {
 
             // Provide subtle haptic feedback for each broadcast
             provideHapticFeedback(.light)
+            return true
         } else {
             lastBroadcastStatus = "Failed to send broadcast"
             print("Failed to send emergency broadcast")
+            return false
         }
     }
 
-    private func sendCancellationBroadcast() {
-        let takService = effectiveTAKService
-
+    /// Sends the cancel of the alert. True when a server was given it.
+    private func sendCancellationBroadcast() -> Bool {
         let pos = currentCoordinate
-        let latitude = pos.lat
-        let longitude = pos.lon
-        let altitude = pos.alt
 
-        let xml = generateEmergencyCoT(
+        let xml = Self.buildCoT(
             type: .cancel,
-            message: "EMERGENCY CANCELLED",
-            latitude: latitude,
-            longitude: longitude,
-            altitude: altitude,
+            message: "",
+            callsign: userCallsign,
+            selfUID: selfUID,
+            latitude: pos.lat,
+            longitude: pos.lon,
+            altitude: pos.alt,
             positionKnown: pos.known
         )
 
-        _ = takService.sendCoT(xml: xml)
-        print("Cancellation broadcast sent")
+        let handedOver = effectiveTAKService.sendCoT(xml: xml)
+        print(handedOver ? "Cancellation broadcast sent" : "Cancellation broadcast not sent: no server connection")
+        return handedOver
     }
 
     // MARK: - CoT XML Generation
 
-    private func generateEmergencyCoT(
+    /// The uid of an operator's emergency, in ATAK's form: the uid of their own position report and
+    /// "-9-1-1". The alert, each re-broadcast and the cancel all carry it. That is what lets a TAK
+    /// Server's repeater and a receiving ATAK see one alert that is updated in place and ended by
+    /// the cancel. A new uid per broadcast makes each one an alert of its own, and a cancel under
+    /// yet another uid ends none of them.
+    static func alertUID(selfUID: String) -> String {
+        selfUID + "-9-1-1"
+    }
+
+    /// The CoT for an alert, or for its cancel when `type` is `.cancel`, as ATAK builds them. Pure:
+    /// everything it says comes in as an argument.
+    ///
+    /// - The alert carries a `<link>` back to the operator's own position report (a receiving ATAK
+    ///   drops an alert without one), a `<contact>` named `<callsign>-Alert`, the `<emergency>`
+    ///   element with the callsign as its text, and the operator's message as `<remarks>`.
+    /// - The cancel carries `<emergency cancel="true">` and nothing else: the repeater and the
+    ///   receivers end the alert of the same uid on it. It has no remarks, so `message` is not used.
+    /// - Without a position fix the point is 0,0 with ce/le 9999999, and the remarks say so.
+    static func buildCoT(
         type: EmergencyType,
         message: String,
+        callsign: String,
+        selfUID: String,
         latitude: Double,
         longitude: Double,
         altitude: Double,
-        positionKnown: Bool = true
+        positionKnown: Bool,
+        time: Date = Date()
     ) -> String {
-        let now = Date()
-        let uid = "\(userUID)-\(Int(now.timeIntervalSince1970))"
-
-        // Emergency CoT detail following ATAK standards
-        let detail = """
-                <contact callsign="\(userCallsign.xmlEscaped)"/>
-                <emergency type="\(type.rawValue.xmlEscaped)">\(message.xmlEscaped)</emergency>
-                <remarks>\((positionKnown ? message : message + " (position unknown — no GPS fix yet)").xmlEscaped)</remarks>
-                <status readiness="true"/>
-                <takv device="\(UIDevice.current.model)" platform="OmniTAK-iOS" os="\(UIDevice.current.systemVersion)" version="\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0")"/>
-                <__group name="Emergency" role="Team Member"/>
-        """
+        let name = callsign.xmlEscaped
+        let lines: [String]
+        if let description = type.wireDescription {
+            let remark = positionKnown ? message : message + " (position unknown, no GPS fix yet)"
+            lines = [
+                "<link uid=\"\(selfUID.xmlEscaped)\" type=\"\(PositionBroadcastService.selfCoTType.xmlEscaped)\" relation=\"p-p\"/>",
+                "<contact callsign=\"\(name)-Alert\"/>",
+                "<emergency type=\"\(description.xmlEscaped)\">\(name)</emergency>",
+                "<remarks>\(remark.xmlEscaped)</remarks>",
+            ]
+        } else {
+            lines = ["<emergency cancel=\"true\">\(name)</emergency>"]
+        }
 
         return CoTXMLBuilder.buildEvent(
-            uid: uid,
+            uid: alertUID(selfUID: selfUID),
             type: type.cotType,
             how: "h-g-i-g-o",
-            time: now,
-            staleAfter: staleTime,
+            time: time,
+            staleAfter: Self.staleTime,
             lat: latitude,
             lon: longitude,
             hae: altitude,
             ce: positionKnown ? 9999 : 9_999_999,
             le: positionKnown ? 9999 : 9_999_999,
-            detail: detail
+            detail: lines.map { "        " + $0 }.joined(separator: "\n")
         )
     }
 
@@ -358,12 +526,12 @@ class EmergencyBeaconService: ObservableObject {
 
     private func saveState() {
         if let encoded = try? JSONEncoder().encode(emergencyState) {
-            UserDefaults.standard.set(encoded, forKey: userDefaultsKey)
+            UserDefaults.standard.set(encoded, forKey: Self.userDefaultsKey)
         }
     }
 
     private func loadState() {
-        if let data = UserDefaults.standard.data(forKey: userDefaultsKey),
+        if let data = UserDefaults.standard.data(forKey: Self.userDefaultsKey),
            let state = try? JSONDecoder().decode(EmergencyState.self, from: data) {
             emergencyState = state
             print("Loaded emergency state: active=\(state.isActive)")
