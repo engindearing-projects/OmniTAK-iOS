@@ -32,7 +32,7 @@ Three on-ramps, all of them work today on both platforms:
 | `/connect` (or bare query) | ✅ | ✅ | `host`, `port`, `proto`/`protocol`, `username`, `password`, `name`. |
 | `/import?url=...` | ✅ | ✅ | http(s) only. Downloads zip, runs data-package importer. |
 | `/preference?keyN=...&typeN=...&valueN=...` | ✅ | ✅ | Indexed groups. Unknown keys silently dropped. |
-| `/enroll?host=...&username=...&token=...` | partial (stages server stub) | ✅ full CSR flow | Full Android CSR enrollment is GAP-081, in flight. |
+| `/enroll?host=...&username=...&token=...` | partial (stages server stub) | ✅ full CSR flow; optional `callsign` sets the operator callsign once enrolled | Full Android CSR enrollment is GAP-081, in flight. |
 
 ## Android keys (`app/.../data/UserPrefs.kt`)
 

@@ -130,7 +130,7 @@ struct OmniTAKMobileApp: App {
                 if deepLinkHandler.showEnrollmentSuccess {
                     DeepLinkEnrollmentOverlay(
                         isProcessing: false,
-                        message: "Connected to \(deepLinkHandler.enrolledServerName ?? "server")!",
+                        message: deepLinkHandler.enrollmentSuccessMessage,
                         isSuccess: true
                     )
                     .onAppear {
