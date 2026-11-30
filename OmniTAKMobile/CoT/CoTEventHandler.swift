@@ -56,6 +56,18 @@ class CoTEventHandler: ObservableObject {
 
     private let notifications: NotificationCentering
 
+    /// When the latest copy of each active alert arrived, by alert uid.
+    private var emergencyLastSeen: [String: Date] = [:]
+
+    /// A copy of an alert that comes after this many seconds of silence for its uid is a new alert,
+    /// not another copy of the one before. A TAK Server repeats an alert every few seconds and a phone
+    /// every 30 s, so a gap this long means the alert ended and its cancel was missed (the phone was
+    /// offline), and the same operator may be raising another.
+    static let emergencySilenceLimit: TimeInterval = 300
+
+    /// The time of day. A test sets it.
+    var clock: () -> Date = Date.init
+
     private init() {
         notifications = SystemNotificationCenter()
         // No permission question here: it used to be put on top of the Welcome page at launch.
@@ -333,20 +345,33 @@ class CoTEventHandler: ObservableObject {
 
     // MARK: - Emergency Alert Handler
 
+    /// One alert is one notification. A TAK Server repeats an alert every few seconds until it is
+    /// cancelled, and every copy comes through here: only the first copy of an alert shows a
+    /// notification, the later ones update the entry in place, and the cancel takes the
+    /// notification away. The operator's own alert, coming back from the server, shows none.
     private func handleEmergencyAlert(_ alert: EmergencyAlert) {
         print("CoTEventHandler: Emergency alert from \(alert.callsign) - \(alert.alertType.rawValue)")
+
+        let received = clock()
+        var isNewAlert = false
 
         if alert.cancel {
             // Remove cancelled alert
             activeEmergencies.removeAll { $0.uid == alert.uid }
+            emergencyLastSeen[alert.uid] = nil
             print("CoTEventHandler: Emergency cancelled for \(alert.callsign)")
         } else {
             // Add or update active emergency
+            let silence = emergencyLastSeen[alert.uid].map { received.timeIntervalSince($0) }
             if let index = activeEmergencies.firstIndex(where: { $0.uid == alert.uid }) {
                 activeEmergencies[index] = alert
+                // The entry is still there, but if its copies stopped long ago this is a new alert.
+                isNewAlert = (silence ?? 0) > Self.emergencySilenceLimit
             } else {
                 activeEmergencies.append(alert)
+                isNewAlert = true
             }
+            emergencyLastSeen[alert.uid] = received
         }
 
         // Publish to Combine subscribers
@@ -359,10 +384,19 @@ class CoTEventHandler: ObservableObject {
             userInfo: ["alert": alert]
         )
 
-        // Show critical notification for emergencies
-        if enableEmergencyAlerts && !alert.cancel {
+        if alert.cancel {
+            notifications.removeNotifications(withIdentifiers: [Self.emergencyNotificationID(uid: alert.uid)])
+        } else if isNewAlert, enableEmergencyAlerts,
+                  !alert.isFromOperator(PositionBroadcastService.shared.userUID) {
+            // Show critical notification for emergencies
             showEmergencyNotification(alert)
         }
+    }
+
+    /// The identifier of the notification of the alert with this uid: one per alert, so that a cancel
+    /// can take it away.
+    static func emergencyNotificationID(uid: String) -> String {
+        "emergency-\(uid)"
     }
 
     // MARK: - Waypoint Handler
@@ -446,7 +480,7 @@ class CoTEventHandler: ObservableObject {
         content.sound = .defaultCritical
         content.interruptionLevel = .critical
 
-        deliver(UNNotificationRequest(identifier: alert.id, content: content, trigger: nil), kind: "emergency")
+        deliver(UNNotificationRequest(identifier: Self.emergencyNotificationID(uid: alert.uid), content: content, trigger: nil), kind: "emergency")
     }
 
     // MARK: - Statistics
@@ -463,6 +497,7 @@ class CoTEventHandler: ObservableObject {
 
     func clearEmergencies() {
         activeEmergencies.removeAll()
+        emergencyLastSeen.removeAll()
     }
 
     func resetStatistics() {
@@ -487,6 +522,8 @@ protocol NotificationCentering: AnyObject {
     func authorizationStatus(_ completion: @escaping (UNAuthorizationStatus) -> Void)
     func requestAuthorization(options: UNAuthorizationOptions, _ completion: @escaping (Bool, Error?) -> Void)
     func add(_ request: UNNotificationRequest, _ completion: @escaping (Error?) -> Void)
+    /// Takes notifications away, shown or waiting, by identifier.
+    func removeNotifications(withIdentifiers identifiers: [String])
 }
 
 /// The system's notification centre.
@@ -501,5 +538,10 @@ final class SystemNotificationCenter: NotificationCentering {
 
     func add(_ request: UNNotificationRequest, _ completion: @escaping (Error?) -> Void) {
         UNUserNotificationCenter.current().add(request, withCompletionHandler: completion)
+    }
+
+    func removeNotifications(withIdentifiers identifiers: [String]) {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 }

@@ -29,6 +29,9 @@ struct EmergencyAlert: Identifiable {
     let timestamp: Date
     let message: String?
     let cancel: Bool
+    /// The uids of the `<link>` elements the alert carries. ATAK links an alert to the sender's own
+    /// position report, so an alert that links to the operator's own uid is the operator's own.
+    var linkedUIDs: [String] = []
 
     enum AlertType: String, CaseIterable {
         case emergency = "911"
@@ -54,11 +57,33 @@ struct EmergencyAlert: Identifiable {
         lhs.coordinate.longitude == rhs.coordinate.longitude &&
         lhs.timestamp == rhs.timestamp &&
         lhs.message == rhs.message &&
-        lhs.cancel == rhs.cancel
+        lhs.cancel == rhs.cancel &&
+        lhs.linkedUIDs == rhs.linkedUIDs
     }
 }
 
 extension EmergencyAlert: Equatable {}
+
+extension EmergencyAlert {
+    /// ATAK's convention: an operator's emergency has the uid of their own position report plus
+    /// "-9-1-1". The alert, each repeat of it and its cancel all carry it.
+    static func emergencyUID(forOperator operatorUID: String) -> String {
+        operatorUID + "-9-1-1"
+    }
+
+    /// True when this alert is the operator's own coming back from a server: its uid is the
+    /// operator's own emergency uid, or it links to the operator's own position report.
+    func isFromOperator(_ operatorUID: String) -> Bool {
+        uid == Self.emergencyUID(forOperator: operatorUID) || linkedUIDs.contains(operatorUID)
+    }
+
+    /// ATAK names the contact of an alert "<callsign>-Alert". This is the callsign.
+    static func callsign(fromAlertContact contact: String) -> String {
+        let suffix = "-Alert"
+        guard contact.hasSuffix(suffix), contact.count > suffix.count else { return contact }
+        return String(contact.dropLast(suffix.count))
+    }
+}
 
 // MARK: - CoT Message Parser
 
@@ -173,11 +198,15 @@ class CoTMessageParser {
             return nil
         }
 
-        // Extract callsign
+        // Extract callsign: the alert's contact first (ATAK's "<callsign>-Alert", shown as the
+        // callsign), and otherwise the first callsign the event has.
         var callsign = uid
-        if let callsignRange = xml.range(of: "callsign=\"([^\"]+)\"", options: .regularExpression) {
+        if let contactRange = xml.range(of: "<contact[^>]*>", options: .regularExpression),
+           let contactCallsign = extractAttribute("callsign", from: String(xml[contactRange])) {
+            callsign = EmergencyAlert.callsign(fromAlertContact: contactCallsign)
+        } else if let callsignRange = xml.range(of: "callsign=\"([^\"]+)\"", options: .regularExpression) {
             let match = xml[callsignRange]
-            callsign = extractValueFromQuotedAttribute(String(match)) ?? uid
+            callsign = EmergencyAlert.callsign(fromAlertContact: extractValueFromQuotedAttribute(String(match)) ?? uid)
         }
 
         // Extract alert type
@@ -212,8 +241,23 @@ class CoTMessageParser {
             coordinate: CLLocationCoordinate2D(latitude: point.lat, longitude: point.lon),
             timestamp: timestamp,
             message: message,
-            cancel: isCancelled
+            cancel: isCancelled,
+            linkedUIDs: linkUIDs(in: xml)
         )
+    }
+
+    /// The `uid` of every `<link>` element in the event, in order.
+    private static func linkUIDs(in xml: String) -> [String] {
+        guard let tags = try? NSRegularExpression(pattern: "<link\\b[^>]*>"),
+              let uid = try? NSRegularExpression(pattern: "\\buid=\"([^\"]+)\"") else { return [] }
+        let whole = NSRange(xml.startIndex..., in: xml)
+        return tags.matches(in: xml, range: whole).compactMap { tag in
+            guard let tagRange = Range(tag.range, in: xml) else { return nil }
+            let text = String(xml[tagRange])
+            guard let match = uid.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let valueRange = Range(match.range(at: 1), in: text) else { return nil }
+            return String(text[valueRange])
+        }
     }
 
     // MARK: - Waypoint Parser
