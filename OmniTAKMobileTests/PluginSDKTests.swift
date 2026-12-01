@@ -303,6 +303,15 @@ final class PluginSDKTests: XCTestCase {
         }
     }
 
+    /// X Voice opens a panel and does nothing to the map, so the Add Shortcut
+    /// palette lists it under "More Tools", not "Map Tools".
+    func testXVoiceIsAMoreToolsShortcutNotAMapTool() {
+        XCTAssertFalse(BarItem.mapCommands.contains { $0.id == "cmd.voice" })
+        XCTAssertTrue(BarItem.toolShortcuts.contains { $0.id == "cmd.voice" })
+        XCTAssertNotNil(BarItem.item(for: "cmd.voice"),
+                        "a saved toolbar that has X Voice still finds it")
+    }
+
     // MARK: - Plugins without settingsContent return nil by default
 
     func testDefaultSettingsContentIsNil() {

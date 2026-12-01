@@ -106,13 +106,15 @@ extension BarItem {
         BarItem(id: "cmd.drawingslist", label: "Drawings", icon: "list.bullet.rectangle",          tint: BarTint.settings, kind: .command(.drawingsList)),
         BarItem(id: "cmd.lasso",        label: "Select",   icon: "lasso",                          tint: BarTint.orange, kind: .command(.lasso)),
         BarItem(id: "cmd.engine",       label: "2D / 3D",  icon: "globe.americas.fill",            tint: BarTint.map,    kind: .command(.engineToggle)),
-        BarItem(id: "cmd.voice",        label: "X Voice",  icon: "asset:XVoiceSpeakerMic",                tint: BarTint.chat,   kind: .command(.voice)),
     ]
 
     /// Tool shortcuts — open the exact same sheets the 5x4 grid opens, via
-    /// the `.openToolSheet` notification handled by `ToolSheetHost`. Each id
-    /// here MUST be present in ToolSheetHost.sheetView(for:) so it resolves
-    /// to a real screen.
+    /// the `.openToolSheet` notification handled by `ToolSheetHost`. Each
+    /// `.openTool` id here MUST be present in ToolSheetHost.sheetView(for:)
+    /// so it resolves to a real screen. X Voice is listed here too: it opens
+    /// a panel like the other tools and does nothing to the map, so it
+    /// belongs under "More Tools", not "Map Tools", in the Add Shortcut
+    /// palette. It opens through its own command, not `.openToolSheet`.
     static let toolShortcuts: [BarItem] = [
         BarItem(id: "tool.pointer",    label: "Point Drop", icon: "mappin.circle.fill",                  tint: BarTint.red,    kind: .command(.openTool("pointer"))),
         BarItem(id: "tool.routes",     label: "Routes",     icon: "point.topleft.down.to.point.bottomright.curvepath.fill", tint: BarTint.chat, kind: .command(.openTool("routes"))),
@@ -132,6 +134,7 @@ extension BarItem {
         BarItem(id: "tool.missionsync",label: "Mission Sync", icon: "arrow.triangle.2.circlepath",       tint: BarTint.chat,   kind: .command(.openTool("missionsync"))),
         BarItem(id: "tool.plugins",    label: "Plugins",    icon: "puzzlepiece.extension.fill",          tint: BarTint.settings, kind: .command(.openTool("plugins"))),
         BarItem(id: "tool.uas",        label: "Vehicles",   icon: "airplane.departure",                  tint: BarTint.orange, kind: .command(.openTool("uas"))),
+        BarItem(id: "cmd.voice",       label: "X Voice",    icon: "asset:XVoiceSpeakerMic",              tint: BarTint.chat,   kind: .command(.voice)),
     ]
 
     static func item(for id: String) -> BarItem? { catalog.first { $0.id == id } }
