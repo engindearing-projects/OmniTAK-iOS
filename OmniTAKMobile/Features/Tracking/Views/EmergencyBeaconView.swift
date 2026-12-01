@@ -206,6 +206,30 @@ struct EmergencyBeaconView: View {
                 .font(.system(size: 12))
                 .foregroundColor(Color(hex: "#999999"))
                 .multilineTextAlignment(.center)
+
+            // With no emergency on, this is where a note about an alert that was cleared shows.
+            statusCaption
+        }
+    }
+
+    // MARK: - Status Caption
+
+    /// What the beacon last had to say: the last broadcast, a cancel that was not sent, or a note
+    /// about an alert it cleared. Nothing when there is nothing to say.
+    @ViewBuilder
+    private var statusCaption: some View {
+        if !beaconService.lastBroadcastStatus.isEmpty {
+            HStack {
+                Image(systemName: "info.circle.fill")
+                    .foregroundColor(Color(hex: "#FFFC00"))
+
+                Text(beaconService.lastBroadcastStatus)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(hex: "#CCCCCC"))
+            }
+            .padding()
+            .background(Color(hex: "#2A2A2A"))
+            .cornerRadius(8)
         }
     }
 
@@ -290,19 +314,7 @@ struct EmergencyBeaconView: View {
             )
 
             // Last broadcast status
-            if !beaconService.lastBroadcastStatus.isEmpty {
-                HStack {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundColor(Color(hex: "#FFFC00"))
-
-                    Text(beaconService.lastBroadcastStatus)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color(hex: "#CCCCCC"))
-                }
-                .padding()
-                .background(Color(hex: "#2A2A2A"))
-                .cornerRadius(8)
-            }
+            statusCaption
 
             // Cancel button
             Button(action: {
