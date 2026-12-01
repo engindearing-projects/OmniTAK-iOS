@@ -35,6 +35,7 @@ import AVFoundation
 import Combine
 import UIKit
 import PushToTalk
+import SwiftUI
 
 /// `system`: the PushToTalk system UI Talk button or a hands-free accessory.
 enum PTTSource: Hashable { case onScreen, bluetooth, system }
@@ -67,6 +68,9 @@ final class VoiceController: ObservableObject {
     @Published private(set) var micPermission = "Unknown"
     @Published private(set) var audioRoute = ""
     @Published var notice: String?
+    /// The host's emergency beacon is active. Followed live from the host, so
+    /// cancelling on the Emergency screen clears it here too.
+    @Published private(set) var emergencyActive = false
 
     var statusLine: String { slots[0].statusLine }
     var isTransmitting: Bool { transmittingSlot != nil }
@@ -109,6 +113,7 @@ final class VoiceController: ObservableObject {
     private var speakerTimer: Timer?
     private var routeObserver: NSObjectProtocol?
     private var bleCancellable: AnyCancellable?
+    private var emergencyCancellable: AnyCancellable?
     private var started = false
     private var startGeneration = 0
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -147,6 +152,8 @@ final class VoiceController: ObservableObject {
             }
         }
         bleCancellable = blePTT.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        emergencyCancellable = bridge?.emergencyActiveUpdates()
+            .sink { [weak self] active in self?.emergencyActive = active }
         wireNativePTT()
         audio.onEngineRestart = { [weak self] reason in
             guard let self = self else { return }
@@ -318,6 +325,29 @@ final class VoiceController: ObservableObject {
     //  (down+up), so on that device it always fires.
 
     static let emergencyLongPress: TimeInterval = EmergencyPressTracker.longPress
+
+    /// Whether the host can show its Emergency screen from the voice panel.
+    var canShowEmergencyScreen: Bool { bridge != nil }
+
+    /// The host's Emergency screen, where an active alert is cancelled.
+    func emergencyScreen() -> AnyView {
+        bridge?.emergencyScreen() ?? AnyView(EmptyView())
+    }
+
+    /// How to cancel the active alert, for the panel's emergency row.
+    var emergencyCancelHint: String { Self.emergencyCancelHint(for: blePTT.connectedKind) }
+
+    /// Only a key that reports press and release separately (AINA) can be
+    /// held for 1 s to cancel. The Inrico BT02 key sends a single pulse, so
+    /// every press fires; on it, and with no speaker-mic, cancelling is done
+    /// on the Emergency screen.
+    static func emergencyCancelHint(for kind: BLEPTTManager.Kind?) -> String {
+        if kind == .ainaV2 {
+            return "Cancel it on the Emergency screen, or hold the speaker-mic's emergency button for 1 s."
+        }
+        return "Cancel it on the Emergency screen."
+    }
+
     private var emergency = EmergencyPressTracker()
     private var emergencyCancelTimer: DispatchWorkItem?
 
@@ -374,12 +404,14 @@ final class VoiceController: ObservableObject {
                 // confirm with a moderate cue in the speaker-mic instead.
                 audio.playCue(VoiceTones.emergencyCue())
             }
-            notice = "Emergency alert sent. Hold the emergency button 1 s to cancel."
+            // No notice: the panel shows the live alert state (emergencyActive)
+            // with how to cancel it. A fixed "hold 1 s to cancel" line stayed
+            // after the alert was cancelled on the Emergency screen, and the
+            // Inrico BT02's key is a single pulse that cannot be held.
         case .cancel:
             print("[Voice] emergency \(detail) — CANCEL")
             bridge?.setEmergency(active: false, reason: "speaker-mic emergency cancel (\(detail))")
             audio.playTone(VoiceTones.deny())
-            notice = "Emergency alert cancelled."
         }
     }
 

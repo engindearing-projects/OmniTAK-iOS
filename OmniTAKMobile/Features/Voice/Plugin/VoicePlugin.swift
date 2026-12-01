@@ -55,9 +55,23 @@ struct VoicePluginSettingsView: View {
     @AppStorage(VoiceController.statusTonesKey) private var statusTones = false
     @AppStorage(VoiceAudioEngine.micBoostKey) private var micBoost = VoiceAudioEngine.defaultMicBoostDb
     @AppStorage(VoiceAudioEngine.rxBoostKey) private var rxBoost = VoiceAudioEngine.defaultRxBoostDb
+    @State private var showEmergencyScreen = false
 
     var body: some View {
         Form {
+            if controller.emergencyActive {
+                Section {
+                    Label("Emergency alert active", systemImage: "sos")
+                        .font(.headline)
+                        .foregroundColor(.red)
+                    if controller.canShowEmergencyScreen {
+                        Button("Open Emergency screen") { showEmergencyScreen = true }
+                    }
+                } footer: {
+                    Text(controller.emergencyCancelHint)
+                }
+            }
+
             Section("Connection") {
                 row("Slot 1 (VS1)", controller.slots[0].statusLine)
                 row("Slot 2 (VS2)", controller.isSlot2Enabled ? controller.slots[1].statusLine : "Off — pick a second channel")
@@ -165,6 +179,9 @@ struct VoicePluginSettingsView: View {
                 Text(controller.audioRoute.isEmpty ? "—" : controller.audioRoute)
                     .font(.caption).foregroundColor(.secondary)
             }
+        }
+        .sheet(isPresented: $showEmergencyScreen) {
+            controller.emergencyScreen()
         }
         .navigationTitle("X Voice")
     }

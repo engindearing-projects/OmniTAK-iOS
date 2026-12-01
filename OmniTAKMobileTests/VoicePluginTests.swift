@@ -12,6 +12,9 @@
 import XCTest
 import AVFoundation
 import CoreBluetooth
+import Combine
+import Network
+import SwiftUI
 @testable import OmniTAK
 
 final class VoicePluginTests: XCTestCase {
@@ -354,6 +357,29 @@ final class VoicePluginTests: XCTestCase {
 
     // MARK: TX timeout tones
 
+    /// Only AINA's key reports press and release, so only AINA can hold to
+    /// cancel. The Inrico BT02 key is a single pulse: the panel must not tell
+    /// its user to hold it.
+    func testEmergencyCancelHintOffersHoldOnlyForAina() {
+        XCTAssertTrue(VoiceController.emergencyCancelHint(for: .ainaV2).contains("hold"))
+        XCTAssertFalse(VoiceController.emergencyCancelHint(for: .bt02).contains("hold"))
+        XCTAssertFalse(VoiceController.emergencyCancelHint(for: .pryme).contains("hold"))
+        XCTAssertFalse(VoiceController.emergencyCancelHint(for: nil).contains("hold"))
+    }
+
+    /// The panel's emergency row follows the host beacon, so an alert
+    /// cancelled on the Emergency screen no longer shows as active.
+    func testControllerFollowsTheHostEmergencyState() {
+        let bridge = FakeVoiceBridge()
+        let controller = VoiceController(bridge: bridge)
+        XCTAssertFalse(controller.emergencyActive)
+        bridge.emergency.send(true)
+        XCTAssertTrue(controller.emergencyActive)
+        bridge.emergency.send(false)
+        XCTAssertFalse(controller.emergencyActive)
+        XCTAssertNil(controller.notice, "no leftover emergency text")
+    }
+
     func testTimeoutTones() {
         XCTAssertEqual(VoiceTones.durationMs(VoiceTones.timeoutWarning()), 190)
         XCTAssertEqual(VoiceTones.durationMs(VoiceTones.timeoutCutoff()), 1200)
@@ -385,4 +411,17 @@ final class VoicePluginTests: XCTestCase {
         VoiceAudioEngine.applyGain(&y, 1)
         XCTAssertEqual(y[0], 0.3)
     }
+}
+
+/// A host that only reports emergency state; the transport is never used.
+private final class FakeVoiceBridge: VoiceHostBridge {
+    let emergency = CurrentValueSubject<Bool, Never>(false)
+    func makeServerTLSConnection(host: String, port: UInt16) -> NWConnection? { nil }
+    func activeServerHost() -> String? { nil }
+    func selfCallsign() -> String { "TEST" }
+    func selfUid() -> String { "test-uid" }
+    func setEmergency(active: Bool, reason: String) { emergency.send(active) }
+    func isEmergencyActive() -> Bool { emergency.value }
+    func emergencyActiveUpdates() -> AnyPublisher<Bool, Never> { emergency.eraseToAnyPublisher() }
+    func emergencyScreen() -> AnyView { AnyView(EmptyView()) }
 }
