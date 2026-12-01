@@ -23,6 +23,8 @@
 import Foundation
 import Network
 import Security
+import Combine
+import SwiftUI
 
 extension AppPluginHost: VoiceHostBridge {
 
@@ -175,5 +177,17 @@ extension AppPluginHost: VoiceHostBridge {
 
     func isEmergencyActive() -> Bool {
         EmergencyBeaconService.shared.emergencyState.isActive
+    }
+
+    func emergencyActiveUpdates() -> AnyPublisher<Bool, Never> {
+        EmergencyBeaconService.shared.$emergencyState
+            .map(\.isActive)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .eraseToAnyPublisher()
+    }
+
+    func emergencyScreen() -> AnyView {
+        AnyView(EmergencyBeaconView())
     }
 }

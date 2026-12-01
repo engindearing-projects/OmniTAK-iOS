@@ -35,6 +35,8 @@
 
 import Foundation
 import Network
+import Combine
+import SwiftUI
 
 /// The narrow capability a voice (push-to-talk) plugin needs from the host.
 /// Implemented by `AppPluginHost` (see `AppPluginHost+Voice.swift`) and reached
@@ -77,4 +79,14 @@ protocol VoiceHostBridge: AnyObject {
 
     /// Whether the host's emergency beacon is currently active.
     func isEmergencyActive() -> Bool
+
+    /// The beacon's active state now and on every change, delivered on main.
+    /// The alert can be cancelled from the Emergency screen (or started from
+    /// it) while the voice panel is open, so the panel follows this instead
+    /// of remembering what its own button last did.
+    func emergencyActiveUpdates() -> AnyPublisher<Bool, Never>
+
+    /// The host's Emergency screen, where an alert is cancelled. A speaker-mic
+    /// whose emergency key is a single pulse (Inrico BT02) cannot cancel.
+    func emergencyScreen() -> AnyView
 }
