@@ -200,6 +200,27 @@ final class PluginSDKTests: XCTestCase {
         host.removeHooks(for: enabledPlugin.pluginId)
     }
 
+    /// The toolbar's "Add Shortcut" palette leaves out a tool switched off in
+    /// Settings → Plugins. It used to offer it: adding it saved the id, no
+    /// button appeared, and the slot stayed used until a toolbar reset.
+    func testTheAddShortcutPaletteLeavesOutASwitchedOffTool() throws {
+        let settings = PluginSettingsManager.shared
+        let store = ToolbarConfigStore.shared
+        let wasEnabled = settings.isEnabled(.drawingTools)
+        defer { settings.setEnabled(.drawingTools, enabled: wasEnabled) }
+        let drawing = try XCTUnwrap(BarItem.mapCommands.first { $0.id == "cmd.drawing" })
+        try XCTSkipIf(store.itemIDs.contains(drawing.id), "Drawing is already in the bar")
+
+        settings.setEnabled(.drawingTools, enabled: true)
+        XCTAssertTrue(store.addable(BarItem.mapCommands).contains { $0.id == drawing.id },
+                      "an enabled tool is offered")
+
+        settings.setEnabled(.drawingTools, enabled: false)
+        XCTAssertFalse(store.addable(BarItem.mapCommands).contains { $0.id == drawing.id },
+                       "a switched-off tool is not offered")
+        XCTAssertFalse(store.availableToAdd.contains { $0.id == drawing.id })
+    }
+
     // MARK: - Plugins without settingsContent return nil by default
 
     func testDefaultSettingsContentIsNil() {
