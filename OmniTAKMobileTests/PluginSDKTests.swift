@@ -230,6 +230,24 @@ final class PluginSDKTests: XCTestCase {
                         "a saved toolbar that has X Voice still finds it")
     }
 
+    /// The full tools grid has an X Voice tile that follows the plugin's
+    /// Settings → Plugins toggle, like every other tile: enabled while the
+    /// plugin is on, greyed out (or hidden by "Show disabled tools") while off.
+    func testTheToolsGridHasAnXVoiceTileThatFollowsThePluginToggle() throws {
+        let settings = PluginSettingsManager.shared
+        let pluginId = "com.atakmap.android.xv.plugin"
+        let was = settings.isRegisteredPluginEnabled(pluginId)
+        defer { settings.setRegisteredPlugin(pluginId, enabled: was) }
+
+        let tile = try XCTUnwrap(ATAKTool.allTools.first { $0.id == "voice" })
+        XCTAssertEqual(tile.iconName, "asset:XVoiceSpeakerMic")
+
+        settings.setRegisteredPlugin(pluginId, enabled: true)
+        XCTAssertTrue(settings.isToolEnabled("voice"))
+        settings.setRegisteredPlugin(pluginId, enabled: false)
+        XCTAssertFalse(settings.isToolEnabled("voice"))
+    }
+
     // MARK: - Plugins without settingsContent return nil by default
 
     func testDefaultSettingsContentIsNil() {
