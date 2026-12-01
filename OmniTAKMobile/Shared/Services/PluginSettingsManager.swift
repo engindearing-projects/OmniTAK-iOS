@@ -125,6 +125,12 @@ class PluginSettingsManager: ObservableObject {
     /// Registered plugins (by reverse-DNS pluginId) that should be OFF on
     /// first run. Everything else defaults ON so first-time users see plugin
     /// features. ADS-B is intentionally absent → defaults ON.
+    /// Short tool ids (as the tools grid uses them) that belong to a
+    /// registered plugin, so the tile follows that plugin's toggle.
+    static let registeredPluginToolIDs: [String: String] = [
+        "voice": "com.atakmap.android.xv.plugin",
+    ]
+
     private static let registeredDisabledByDefault: Set<String> = [
         "soy.engindearing.diagnostics",   // internal SDK probe, never on for shipping users
         "com.atakmap.android.xv.plugin",  // voice (PTT): opt-in, uses the microphone
@@ -241,6 +247,11 @@ class PluginSettingsManager: ObservableObject {
         // is filtered out exactly like a fixed capability's.
         if toolID.contains(".") {
             return isRegisteredPluginEnabled(toolID)
+        }
+
+        // A grid tile with a short id that belongs to a registered plugin.
+        if let pluginId = Self.registeredPluginToolIDs[toolID] {
+            return isRegisteredPluginEnabled(pluginId)
         }
 
         // Unknown tools default to enabled
