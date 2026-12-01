@@ -114,6 +114,8 @@ final class VoiceController: ObservableObject {
     private var routeObserver: NSObjectProtocol?
     private var bleCancellable: AnyCancellable?
     private var emergencyCancellable: AnyCancellable?
+    /// The join-failure line currently on the panel, so a later join clears it.
+    private var joinFailureNotice: String?
     private var started = false
     private var startGeneration = 0
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -252,6 +254,19 @@ final class VoiceController: ObservableObject {
             self.notice = "Couldn't start transmitting: \(error.localizedDescription)"
             self.held = [1: [], 2: []]
             self.stopBurst()
+        }
+        nativePTT.onJoinFailed = { [weak self] error in
+            guard let self = self else { return }
+            let text = NativePTTManager.joinFailureNotice(for: error)
+            self.joinFailureNotice = text
+            self.notice = text
+        }
+        nativePTT.onJoinedChannel = { [weak self] in
+            // Clear our own join-failure line once the join goes through, and
+            // only that line: another notice may have replaced it since.
+            guard let self = self, let shown = self.joinFailureNotice else { return }
+            if self.notice == shown { self.notice = nil }
+            self.joinFailureNotice = nil
         }
         nativePTT.onLeftChannel = { [weak self] reason in
             // The operator left X Voice from the system UI: stop voice.
