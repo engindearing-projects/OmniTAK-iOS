@@ -45,6 +45,7 @@ final class NativePTTManager: NSObject {
     var onAudioDeactivated: (() -> Void)?
     var onLeftChannel: ((PTChannelLeaveReason) -> Void)?
     var onJoinedChannel: (() -> Void)?
+    var onJoinFailed: ((Error) -> Void)?
 
     private var manager: PTChannelManager?
     private(set) var isJoined = false
@@ -211,6 +212,22 @@ final class NativePTTManager: NSObject {
     var hasRemoteParticipant: Bool { participantName != nil }
 }
 
+// MARK: - Join failures
+
+extension NativePTTManager {
+    /// What the voice panel says when the system Talk channel can't be joined.
+    /// Without it, a failed join was silent: PTT simply didn't work.
+    /// iOS lets one app at a time hold a Talk channel, and the channel stays
+    /// held after that app quits, so the usual cause is another push-to-talk
+    /// app (or another OmniTAK build on the same phone).
+    static func joinFailureNotice(for error: Error) -> String {
+        if (error as? PTChannelError)?.code == .channelLimitReached {
+            return "Another push-to-talk app is holding iOS's Talk channel, so X Voice can't join it. Leave the channel in that app, then come back to OmniTAK."
+        }
+        return "X Voice couldn't join iOS's Talk channel (\(error.localizedDescription)). It will try again when OmniTAK is back in front."
+    }
+}
+
 // MARK: - PTChannelManagerDelegate
 
 extension NativePTTManager: PTChannelManagerDelegate {
@@ -296,6 +313,7 @@ extension NativePTTManager: PTChannelManagerDelegate {
             guard let self = self else { return }
             print("[NativePTT] failed to join channel: \(error)")
             self.pendingJoin = true   // retry on next foreground
+            self.onJoinFailed?(error)
         }
     }
 

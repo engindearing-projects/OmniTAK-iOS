@@ -15,6 +15,7 @@ import CoreBluetooth
 import Combine
 import Network
 import SwiftUI
+import PushToTalk
 @testable import OmniTAK
 
 final class VoicePluginTests: XCTestCase {
@@ -378,6 +379,22 @@ final class VoicePluginTests: XCTestCase {
         bridge.emergency.send(false)
         XCTAssertFalse(controller.emergencyActive)
         XCTAssertNil(controller.notice, "no leftover emergency text")
+    }
+
+    /// A failed join of the system Talk channel tells the operator why
+    /// instead of leaving PTT silently broken.
+    func testJoinFailureNoticeNamesAnotherAppHoldingTheTalkChannel() {
+        // The error a device logged: "PTT join request failed because Error
+        // Domain=com.apple.pushtotalk.channel Code=2".
+        let logged = NSError(domain: "com.apple.pushtotalk.channel", code: 2)
+        XCTAssertEqual(PTChannelError.Code.channelLimitReached.rawValue, 2)
+        XCTAssertTrue(NativePTTManager.joinFailureNotice(for: logged).contains("Another push-to-talk app"))
+        XCTAssertTrue(NativePTTManager.joinFailureNotice(for: PTChannelError(.channelLimitReached))
+            .contains("Another push-to-talk app"))
+
+        let other = NativePTTManager.joinFailureNotice(for: PTChannelError(.unknown))
+        XCTAssertFalse(other.contains("Another push-to-talk app"))
+        XCTAssertTrue(other.contains("try again"))
     }
 
     func testTimeoutTones() {
