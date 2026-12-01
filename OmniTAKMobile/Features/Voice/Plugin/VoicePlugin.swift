@@ -32,8 +32,21 @@ final class VoicePlugin: OmniTAKPlugin {
         controller = c
         host.registerMapOverlay { AnyView(VoicePTTOverlay(controller: c)) }
         host.registerSettingsRow(label: "X Voice", icon: "asset:XVoiceSpeakerMic")
+        // Long-press on the map → X Voice opens the voice panel. Registered
+        // only while the plugin is on, and removed when it is switched off.
+        host.registerRadialAction(Self.radialItem) { _ in
+            NotificationCenter.default.post(name: .openVoicePanel, object: nil)
+        }
         c.start()
     }
+
+    /// The map long-press menu entry that opens the X Voice panel.
+    static let radialItem = RadialMenuItem(
+        icon: "asset:XVoiceSpeakerMic",
+        label: "X Voice",
+        color: BarTint.chat,
+        action: .custom("plugin_xvoice")
+    )
 
     func deactivate() {
         controller?.stop()

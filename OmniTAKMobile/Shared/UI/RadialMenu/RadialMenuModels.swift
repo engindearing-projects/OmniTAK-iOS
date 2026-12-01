@@ -15,7 +15,7 @@ import MapKit
 /// Individual item in the radial menu
 struct RadialMenuItem: Identifiable {
     let id: UUID
-    let icon: String           // SF Symbol name
+    let icon: String           // SF Symbol name, or "asset:<name>" (see IconImage)
     let label: String
     let color: Color
     let action: RadialMenuAction
