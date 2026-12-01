@@ -2009,6 +2009,14 @@ struct ATAKMapView: View {
                 )
             }
         }
+
+        // An emergency that was left on, or a cancel still waiting to go out, was picked up at
+        // launch: land on the Emergency screen, once, so the operator sees it and can cancel. A
+        // beat after the map is up, because a sheet raised in the same pass as the first appearance
+        // can be dropped. The service hands this out once per launch and never during normal use.
+        if EmergencyBeaconService.shared.takeLaunchAttention() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { showEmergencySOS = true }
+        }
     }
 
     private var lifecycleHandlers: some View {

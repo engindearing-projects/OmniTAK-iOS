@@ -133,6 +133,11 @@ struct RootTabView: View {
         }
         // Hosts the real tool sheets opened by tool shortcuts.
         .toolSheetHost()
+        // An emergency picked up at launch is presented by the map: be on the map for it, whichever
+        // tab the last run ended on (the selected tab is restored with the scene).
+        .onAppear {
+            if EmergencyBeaconService.shared.launchAttentionPending { selectedTab = .map }
+        }
         // Settings / Tools popup can ask the bar to enter edit mode.
         .onReceive(NotificationCenter.default.publisher(for: .enterToolbarEditMode)) { _ in
             selectedTab = .map
