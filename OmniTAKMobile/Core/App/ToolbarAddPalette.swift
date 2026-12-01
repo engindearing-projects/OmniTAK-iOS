@@ -50,7 +50,7 @@ struct ToolbarAddPalette: View {
     }
 
     private func available(_ group: [BarItem]) -> [BarItem] {
-        group.filter { item in !store.itemIDs.contains(item.id) }
+        store.addable(group)
     }
 
     @ViewBuilder

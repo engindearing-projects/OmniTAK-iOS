@@ -223,8 +223,12 @@ final class ToolbarConfigStore: ObservableObject {
 
     /// Catalog entries not currently in the bar — the "add a shortcut"
     /// palette. Preserves catalog (grouped) ordering.
-    var availableToAdd: [BarItem] {
-        BarItem.catalog
+    var availableToAdd: [BarItem] { addable(BarItem.catalog) }
+
+    /// The entries of `group` the add palette offers: not already in the bar,
+    /// and not switched off in Settings → Plugins.
+    func addable(_ group: [BarItem]) -> [BarItem] {
+        group
             .filter { !itemIDs.contains($0.id) }
             .filter(isItemEnabled)
     }
