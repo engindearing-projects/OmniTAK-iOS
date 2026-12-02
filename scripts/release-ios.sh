@@ -65,6 +65,20 @@ OUT="$HOME/OmniTAK-${VER}-${BUILD}.ipa"
 cp "$IPA" "$OUT"
 echo "    -> $OUT"
 
+# The map tokens come from the gitignored Config.xcconfig. A checkout without
+# it still archives, and the app ships with a blank map (#199), so check the
+# .ipa itself before anything is uploaded.
+PLIST_TMP=$(mktemp -d)
+unzip -q "$OUT" 'Payload/*.app/Info.plist' -d "$PLIST_TMP"
+for KEY in MBXAccessToken CesiumIonToken; do
+  if [ -z "$(/usr/libexec/PlistBuddy -c "Print :$KEY" "$PLIST_TMP"/Payload/*.app/Info.plist 2>/dev/null)" ]; then
+    echo "✗ $KEY is empty in $OUT, so the map would be blank. Add Config.xcconfig to this checkout (see Config.base.xcconfig) and rerun."
+    rm -rf "$PLIST_TMP"; exit 1
+  fi
+done
+rm -rf "$PLIST_TMP"
+echo "    -> map tokens present"
+
 if [ "$NO_UPLOAD" = "--no-upload" ]; then
   echo "==> done (--no-upload). Upload $OUT via Transporter or rerun without the flag."
   exit 0
