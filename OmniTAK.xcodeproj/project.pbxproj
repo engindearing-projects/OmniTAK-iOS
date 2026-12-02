@@ -2871,6 +2871,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A11111111111111111111111000000B1 /* Build configuration list for PBXNativeTarget "OmniTAK" */;
 			buildPhases = (
+				7FFCDA0194E3ED261A85A6F0 /* Check map tokens */,
 				A11111111111111111111111000000C1 /* Sources */,
 				A1111111111111111111111100000061 /* Frameworks */,
 				1F9A3628D069480FBD8749A3 /* Resources */,
@@ -3091,6 +3092,29 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		7FFCDA0194E3ED261A85A6F0 /* Check map tokens */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Check map tokens";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 1;
+			shellPath = /bin/sh;
+			shellScript = "# Archives only (\"For install builds only\" is on). The Mapbox and Cesium Ion\n# tokens come from the gitignored Config.xcconfig (see Config.base.xcconfig), so\n# a checkout without that file still archives, and the app ships with a blank\n# map and globe (#199). Set ALLOW_EMPTY_MAP_TOKENS=YES to archive without them.\nif [ \"${ALLOW_EMPTY_MAP_TOKENS:-NO}\" = \"YES\" ]; then\n  exit 0\nfi\nmissing=\"\"\n[ -n \"${MBX_ACCESS_TOKEN}\" ] || missing=\"${missing} MBX_ACCESS_TOKEN\"\n[ -n \"${CESIUM_ION_TOKEN}\" ] || missing=\"${missing} CESIUM_ION_TOKEN\"\nif [ -n \"${missing}\" ]; then\n  echo \"error: Empty map token(s):${missing}. The app would ship with a blank map. Copy Config.xcconfig.example to Config.xcconfig in this checkout and fill it in, or set ALLOW_EMPTY_MAP_TOKENS=YES to archive without them.\"\n  exit 1\nfi\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		692AC278500B76F26848B899 /* Sources */ = {

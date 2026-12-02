@@ -6,6 +6,9 @@
 //
 // You do NOT need this file just to build — a fresh checkout compiles with the
 // empty defaults (the Mapbox basemap simply won't render tiles without a token).
+// You DO need it to archive: an archive stops with an error when either map
+// token is empty, because that build would ship with a blank map. Each git
+// worktree needs its own copy, since the file is gitignored.
 //
 // New devs / CI: see CONTRIBUTING.md "Mapbox token" section.
 
