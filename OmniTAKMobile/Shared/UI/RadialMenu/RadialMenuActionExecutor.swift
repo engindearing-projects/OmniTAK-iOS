@@ -99,18 +99,9 @@ class RadialMenuActionExecutor {
     ) -> Bool {
         guard let pointDropperService = services.pointDropperService else { return false }
 
-        let marker = pointDropperService.quickDrop(
-            at: context.mapCoordinate,
-            broadcast: false
-        )
-
-        if marker.affiliation != affiliation {
-            var updatedMarker = marker
-            updatedMarker.affiliation = affiliation
-            updatedMarker.cotType = affiliation.cotType
-            updatedMarker.iconName = affiliation.iconName
-            pointDropperService.updateMarker(updatedMarker)
-        }
+        // The kind the operator picked is the marker's own, and the drop goes to the team, as a drop
+        // from the Point Drop tool does.
+        let marker = pointDropperService.dropShared(affiliation: affiliation, at: context.mapCoordinate)
 
         NotificationCenter.default.post(
             name: .radialMenuMarkerDropped,
