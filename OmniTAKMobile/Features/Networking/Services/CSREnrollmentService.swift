@@ -225,15 +225,31 @@ struct CSREnrollmentConfiguration {
     /// thing the stream and the keychain loaders look up.
     var certificateAlias: String { "omnitak-cert-\(parsedHost)" }
 
+    /// `serverPort` as the port the saved server record stores. A link or a form
+    /// can say any number (`port=70000`), and `UInt16(_:)` traps on one that is
+    /// not a port, so one that is not is a configuration error, like the other
+    /// settings `enrollWithCSR` refuses before it sends anything (#177).
+    func validatedStreamingPort() throws -> UInt16 {
+        guard let port = TAKPort.validated(serverPort) else {
+            throw CSREnrollmentError.configurationError(
+                "Invalid streaming port\n\n\(TAKPort.rejection(serverPort))\n\n" +
+                "Common TAK streaming ports: 8089 (TLS), 8087 (TCP)"
+            )
+        }
+        return port
+    }
+
     /// The server record saved after a successful enrollment. Built from the
-    /// PARSED host, never the raw field text (#138).
-    func makeServer() -> TAKServer {
+    /// PARSED host, never the raw field text (#138). Throws for a streaming port
+    /// that is not a port, instead of trapping (#177).
+    func makeServer() throws -> TAKServer {
         let alias = certificateAlias
+        let streamingPort = try validatedStreamingPort()
         return TAKServer(
             id: UUID(),
             name: "TAK Server (\(parsedHost))",
             host: parsedHost,
-            port: UInt16(serverPort),
+            port: streamingPort,
             protocolType: useSSL ? "ssl" : "tcp",
             useTLS: useSSL,
             isDefault: false,
@@ -343,6 +359,11 @@ class CSREnrollmentService {
         Logger.authEnrollment.info("Starting CSR enrollment for user: \(config.username, privacy: .private)")
         Logger.authEnrollment.debug("Trust self-signed certs: \(config.trustSelfSignedCerts, privacy: .public)")
 
+        // The streaming port is saved on the server record once the certificate is
+        // stored, and the record cannot be built from a number that is not a port.
+        // Refuse it now, before any request is made or anything is stored (#177).
+        _ = try config.validatedStreamingPort()
+
         // Create URLSession with appropriate certificate trust settings
         let urlSession = createURLSession(trustSelfSigned: config.trustSelfSignedCerts)
 
@@ -405,7 +426,7 @@ class CSREnrollmentService {
 
         // Step 5: Create server configuration. The saved host is the PARSED
         // host (no scheme/port/path), so the stream dials a real hostname (#138).
-        let serverInstance = config.makeServer()
+        let serverInstance = try config.makeServer()
 
         // Save it and leave exactly one live link to it (#156). Must be on the main
         // thread: it changes @Published properties and dials.
