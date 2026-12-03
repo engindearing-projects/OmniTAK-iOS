@@ -21,7 +21,10 @@ struct PointDropperView: View {
     @State private var markerName: String = ""
     @State private var selectedAffiliation: MarkerAffiliation = .hostile
     @State private var remarks: String = ""
-    @State private var broadcastImmediately: Bool = false
+    // On unless the operator turns it off: a marker they drop is situational awareness the team
+    // should see, and the map's own drops (radial menu, Drop Pin) are shared the same way. "More
+    // options" has the switch for a private planning marker.
+    @State private var broadcastImmediately: Bool = true
     @State private var showSALUTEReport: Bool = false
     @State private var showMarkerList: Bool = false
     @State private var selectedMarkerForSALUTE: PointMarker?

@@ -2699,11 +2699,12 @@ struct ATAKMapView: View {
         // Create a new marker at the specified location
         let callsign = generateCallsign(for: affiliation)
 
-        // Use PointDropperService quickDrop
-        _ = PointDropperService.shared.quickDrop(
+        // The kind asked for is the marker's own, and the drop goes to the team, as a drop from the
+        // radial menu does.
+        _ = PointDropperService.shared.dropShared(
+            affiliation: affiliation,
             at: coordinate,
-            name: callsign,
-            broadcast: false
+            name: callsign
         )
 
         // Haptic feedback
