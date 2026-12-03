@@ -481,6 +481,7 @@
 		EEFF9B0094B33F8108BD20E8 /* SFAPMHA----.svg in Resources */ = {isa = PBXBuildFile; fileRef = C97F12CEA4D82BCF13A41600 /* SFAPMHA----.svg */; };
 		EF0CC48BDD0F4677A29BE8CA /* DeepLinkAPIPortTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A1C8BE0D1AB61B76CD11A65 /* DeepLinkAPIPortTests.swift */; };
 		4DE50DDD8487ECAD65C70CFC /* EmergencyNotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3283C22A495231980C20E963 /* EmergencyNotificationTests.swift */; };
+		3FDD0BB2E81D8C83AACC1C78 /* EnrollLinkCallsignTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F81D201095DB3DE1E460ED04 /* EnrollLinkCallsignTests.swift */; };
 		F02F379EF9D5597ECAF8CC2A /* TrackRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E2C570CC1F6DF0DE16113B /* TrackRecordingService.swift */; };
 		F0E033E86D4581BC51199924 /* SFGPUCI----.svg in Resources */ = {isa = PBXBuildFile; fileRef = B10EBDD09B119246F57296CE /* SFGPUCI----.svg */; };
 		F1616235E85E01487D67D21C /* SFGPUCA----.svg in Resources */ = {isa = PBXBuildFile; fileRef = 40210ECC988A417364D71247 /* SFGPUCA----.svg */; };
@@ -786,6 +787,7 @@
 		899C0E42F58AE75FEE792EF9 /* SFAPMFL----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SFAPMFL----.svg"; sourceTree = "<group>"; };
 		8A1C8BE0D1AB61B76CD11A65 /* DeepLinkAPIPortTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = DeepLinkAPIPortTests.swift; path = OmniTAKMobileTests/DeepLinkAPIPortTests.swift; sourceTree = "<group>"; };
 		3283C22A495231980C20E963 /* EmergencyNotificationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = EmergencyNotificationTests.swift; path = OmniTAKMobileTests/EmergencyNotificationTests.swift; sourceTree = "<group>"; };
+		F81D201095DB3DE1E460ED04 /* EnrollLinkCallsignTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = EnrollLinkCallsignTests.swift; path = OmniTAKMobileTests/EnrollLinkCallsignTests.swift; sourceTree = "<group>"; };
 		8B550057AC0D0462051CA0B5 /* RoutePlanningService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RoutePlanningService.swift; path = OmniTAKMobile/Features/Navigation/Services/RoutePlanningService.swift; sourceTree = "<group>"; };
 		8BDF5ED16742882F42B9896D /* SUGPUSM----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUGPUSM----.svg"; sourceTree = "<group>"; };
 		8C519123F2BD19CC900B7DE5 /* MeshRoleSplitTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MeshRoleSplitTests.swift; path = OmniTAKMobileTests/MeshRoleSplitTests.swift; sourceTree = "<group>"; };
@@ -1354,6 +1356,7 @@
 				D4896D09E66A3B8875668695 /* ChatMeshMirrorTests.swift */,
 				8A1C8BE0D1AB61B76CD11A65 /* DeepLinkAPIPortTests.swift */,
 				3283C22A495231980C20E963 /* EmergencyNotificationTests.swift */,
+				F81D201095DB3DE1E460ED04 /* EnrollLinkCallsignTests.swift */,
 				C54003C6B604F6DFB40F5E3B /* MarkerLabelRenderTests.swift */,
 				3B5B550BBD589DDD369963BA /* LabelSizeTests.swift */,
 				DAA8718C75A43D1BA2A649D3 /* StatusStripStyleTests.swift */,
@@ -3172,6 +3175,7 @@
 				AC6A89CF8B5AA43CA798750E /* ChatMeshMirrorTests.swift in Sources */,
 				EF0CC48BDD0F4677A29BE8CA /* DeepLinkAPIPortTests.swift in Sources */,
 				4DE50DDD8487ECAD65C70CFC /* EmergencyNotificationTests.swift in Sources */,
+				3FDD0BB2E81D8C83AACC1C78 /* EnrollLinkCallsignTests.swift in Sources */,
 				189AC7BB7CDBC52621F181A3 /* MarkerLabelRenderTests.swift in Sources */,
 				DB1D6F2A266A299AFAD3AF37 /* LabelSizeTests.swift in Sources */,
 				30239321C1DC516AB84C66A5 /* StatusStripStyleTests.swift in Sources */,
