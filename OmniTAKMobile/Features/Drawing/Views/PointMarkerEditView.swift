@@ -179,7 +179,6 @@ struct PointMarkerEditView: View {
         marker.affiliation = editedAffiliation
         marker.remarks = editedRemarks.isEmpty ? nil : editedRemarks
         marker.altitude = Double(editedAltitude.trimmingCharacters(in: .whitespaces))
-        marker.isBroadcast = editedBroadcast
 
         // Issue #68 — persist heading (nil when field is empty or invalid)
         let headingStr = editedHeading.trimmingCharacters(in: .whitespaces)
@@ -204,7 +203,8 @@ struct PointMarkerEditView: View {
             ?? editedGoogleIcon?.symbolName
             ?? editedAffiliation.iconName
 
-        pointDropperService.updateMarker(marker)
+        // The "Broadcast to TAK Server" switch sends the marker; it is not just a flag.
+        pointDropperService.saveEdit(marker, share: editedBroadcast)
     }
 }
 
