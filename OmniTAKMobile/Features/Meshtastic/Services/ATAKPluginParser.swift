@@ -311,7 +311,10 @@ enum ATAKPluginParser {
             type: resolvedType,
             time: dateFromMillis(sendTime),
             point: CoTPoint(lat: lat, lon: lon, hae: hae, ce: ce, le: le),
-            detail: cotDetail
+            detail: cotDetail,
+            // #167: the same how the CoT XML below carries, so the contact max age can
+            // tell a teammate's own position report from a marker a person placed.
+            how: how ?? "m-g"
         )
 
         let detailXML = renderDetailXML(parsedDetail)
