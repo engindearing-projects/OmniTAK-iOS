@@ -8,7 +8,8 @@
 //  service and every broadcast stopped before the socket ("TAKService not configured for
 //  broadcasting"). The screens carried on as if the marker had been sent: the Point Drop tool's
 //  "Broadcast immediately" switch and the antenna buttons of the marker list did nothing, and a
-//  marker dropped with the switch on was listed as SENT whether or not a server had it.
+//  marker dropped with the switch on was listed as SENT whether or not a server had it. The Edit
+//  Marker sheet's "Broadcast to TAK Server" switch only set that flag and sent nothing.
 //
 //  These tests never call configure, the same as the app, and read what the server receives with an
 //  XML parser.
@@ -164,6 +165,72 @@ final class MarkerSendTests: LoopbackSendTestCase {
         waitUntil("the marker to reach the server") { !frames(withUID: marker.uid).isEmpty }
         waitUntil("the list to say SENT") { markers.getMarker(id: marker.id)?.isBroadcast == true }
         XCTAssertEqual(markers.broadcastedCount, 1)
+    }
+
+    // MARK: - The Edit Marker sheet
+
+    /// A marker that is on the map and has not been sent.
+    private func localMarker(name: String? = nil) -> PointMarker {
+        let marker = markers.quickDrop(at: spokane, name: name, broadcast: false)
+        XCTAssertFalse(marker.isBroadcast)
+        return marker
+    }
+
+    func testSavingAnEditWithTheBroadcastSwitchOnSendsTheMarker() throws {
+        let marker = localMarker()
+        connectAndWait()
+        var edited = marker
+        edited.name = "BRIDGE-OUT"
+        edited.remarks = "Washed out"
+
+        // The Edit Marker sheet's Save, with "Broadcast to TAK Server" on.
+        markers.saveEdit(edited, share: true)
+
+        waitUntil("the edited marker to reach the server") { !frames(withUID: marker.uid).isEmpty }
+        let sent = try event(of: frames(withUID: marker.uid).first)
+        XCTAssertEqual(sent.first("contact")?.attributes["callsign"], "BRIDGE-OUT")
+        XCTAssertEqual(sent.first("remarks")?.text, "Washed out")
+        XCTAssertEqual(markers.getMarker(id: marker.id)?.isBroadcast, true)
+        XCTAssertEqual(markers.getMarker(id: marker.id)?.name, "BRIDGE-OUT", "the edit is kept on the phone too")
+    }
+
+    func testSavingAnEditWithTheBroadcastSwitchOffSendsNothing() throws {
+        let marker = localMarker()
+        connectAndWait()
+        var edited = marker
+        edited.name = "PRIVATE-PLAN"
+
+        markers.saveEdit(edited, share: false)
+
+        observe(for: 1)
+        XCTAssertTrue(frames(withUID: marker.uid).isEmpty)
+        XCTAssertEqual(markers.getMarker(id: marker.id)?.name, "PRIVATE-PLAN")
+        XCTAssertEqual(markers.getMarker(id: marker.id)?.isBroadcast, false)
+    }
+
+    func testAnEditOfAMarkerTeammatesHaveIsSentAgainUnderTheSameUid() throws {
+        connectAndWait()
+        let marker = markers.quickDrop(at: spokane, broadcast: true)
+        waitUntil("the marker to reach the server") { frames(withUID: marker.uid).count == 1 }
+        var edited = try XCTUnwrap(markers.getMarker(id: marker.id))
+        edited.name = "MOVED-ON"
+
+        markers.saveEdit(edited, share: true)
+
+        waitUntil("the edit to reach the server") { frames(withUID: marker.uid).count == 2 }
+        let second = try event(of: frames(withUID: marker.uid).last)
+        XCTAssertEqual(second.first("contact")?.attributes["callsign"], "MOVED-ON")
+        XCTAssertEqual(Set(frames(withUID: marker.uid).compactMap { $0.uid }), [marker.uid], "one marker, one uid: teammates' clients update it in place")
+    }
+
+    func testSwitchingBroadcastOnWithNoServerLeavesTheMarkerUnsent() throws {
+        let marker = localMarker()
+
+        markers.saveEdit(marker, share: true)
+
+        XCTAssertEqual(markers.getMarker(id: marker.id)?.isBroadcast, false, "no server took it, so it must not say SENT")
+        observe(for: 0.5)
+        XCTAssertTrue(frames(withUID: marker.uid).isEmpty)
     }
 
     // MARK: - What teammates keep

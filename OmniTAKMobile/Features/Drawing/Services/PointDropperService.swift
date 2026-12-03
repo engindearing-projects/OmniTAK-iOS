@@ -345,6 +345,19 @@ class PointDropperService: ObservableObject {
         }
     }
 
+    /// Save an edit from the Edit Marker sheet. `share` is the sheet's "Broadcast to TAK Server" switch.
+    ///
+    /// With the switch on, the edited marker is sent, again if it was sent before, so teammates have
+    /// the edit under the same uid. The switch used to set the marker's flag and send nothing. The
+    /// SENT mark stays only while a server has taken the marker: switching on with no server
+    /// connected leaves it unsent, and switching off clears it.
+    func saveEdit(_ marker: PointMarker, share: Bool) {
+        var edited = marker
+        edited.isBroadcast = share && marker.isBroadcast
+        updateMarker(edited)
+        if share { broadcastMarker(edited) }
+    }
+
     /// Delete a marker
     func deleteMarker(_ marker: PointMarker) {
         // Clear selected marker if it's the one being deleted
