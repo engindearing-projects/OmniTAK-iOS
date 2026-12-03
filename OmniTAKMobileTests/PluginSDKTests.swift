@@ -221,6 +221,88 @@ final class PluginSDKTests: XCTestCase {
         XCTAssertFalse(store.availableToAdd.contains { $0.id == drawing.id })
     }
 
+    // MARK: - ADS-B tool id follows the ADS-B plugin toggle (#200)
+
+    /// Runs `body` with the ADS-B plugin switched on or off in Settings >
+    /// Plugins, then puts the stored flag back exactly as it was, including
+    /// "never set" (which reads as on).
+    private func withADSBPlugin(enabled: Bool, _ body: () throws -> Void) rethrows {
+        let key = "plugin_enabled_soy.engindearing.adsb"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            PluginSettingsManager.shared.objectWillChange.send()
+        }
+        PluginSettingsManager.shared.setRegisteredPlugin("soy.engindearing.adsb", enabled: enabled)
+        try body()
+    }
+
+    /// ADS-B is a registered plugin, but the Full Tools grid, the Tools popup
+    /// and the Add Shortcut palette all ask `isToolEnabled("adsb")`. That id is
+    /// not a PluginID case and has no dot, so it used to fall through to
+    /// "unknown tools default to enabled": the tile and both menu entries stayed
+    /// live with the plugin switched off.
+    func testTheADSBToolFollowsTheADSBPluginToggle() {
+        let settings = PluginSettingsManager.shared
+
+        withADSBPlugin(enabled: false) {
+            XCTAssertFalse(settings.isToolEnabled("adsb"),
+                           "ADS-B switched off in Settings > Plugins must disable the ADS-B tool")
+        }
+        withADSBPlugin(enabled: true) {
+            XCTAssertTrue(settings.isToolEnabled("adsb"),
+                          "ADS-B switched on must leave the ADS-B tool enabled")
+        }
+    }
+
+    /// The short id maps to the id the plugin really registers under, and an
+    /// id that is not a registered plugin's tool still defaults to enabled.
+    func testTheADSBToolIDMapsToTheRegisteredPluginAndUnknownToolsStayEnabled() {
+        XCTAssertEqual(PluginSettingsManager.registeredPluginToolIDs["adsb"], ADSBPlugin().pluginId)
+        XCTAssertTrue(PluginSettingsManager.shared.isToolEnabled("no-such-tool"),
+                      "unknown tools still default to enabled")
+        withADSBPlugin(enabled: false) {
+            XCTAssertTrue(PluginSettingsManager.shared.isToolEnabled("settings"),
+                          "always-on tools are not affected by the ADS-B toggle")
+        }
+    }
+
+    /// The Full Tools grid tile is `ATAKTool` id "adsb" and asks
+    /// `isToolEnabled(tool.id)`, so with the plugin off the tile reads as
+    /// disabled (greyed with the Beta badge, or hidden when "Show disabled" is off).
+    func testTheFullToolsGridADSBTileIsGatedByThePluginToggle() throws {
+        let tile = try XCTUnwrap(ATAKTool.allTools.first { $0.id == "adsb" },
+                                 "the grid has an ADS-B tile")
+        withADSBPlugin(enabled: false) {
+            XCTAssertFalse(PluginSettingsManager.shared.isToolEnabled(tile.id))
+        }
+        withADSBPlugin(enabled: true) {
+            XCTAssertTrue(PluginSettingsManager.shared.isToolEnabled(tile.id))
+        }
+    }
+
+    /// The Add Shortcut palette leaves out ADS-B while the plugin is off and
+    /// offers it again once the plugin is back on.
+    func testTheAddShortcutPaletteLeavesOutADSBWhileThePluginIsOff() throws {
+        let store = ToolbarConfigStore.shared
+        let adsb = try XCTUnwrap(BarItem.toolShortcuts.first { $0.id == "tool.adsb" })
+        try XCTSkipIf(store.itemIDs.contains(adsb.id), "ADS-B is already in the bar")
+
+        withADSBPlugin(enabled: true) {
+            XCTAssertTrue(store.addable(BarItem.toolShortcuts).contains { $0.id == adsb.id },
+                          "an enabled ADS-B shortcut is offered")
+        }
+        withADSBPlugin(enabled: false) {
+            XCTAssertFalse(store.addable(BarItem.toolShortcuts).contains { $0.id == adsb.id },
+                           "a switched-off ADS-B shortcut is not offered")
+            XCTAssertFalse(store.availableToAdd.contains { $0.id == adsb.id })
+        }
+    }
+
     // MARK: - Plugins without settingsContent return nil by default
 
     func testDefaultSettingsContentIsNil() {
