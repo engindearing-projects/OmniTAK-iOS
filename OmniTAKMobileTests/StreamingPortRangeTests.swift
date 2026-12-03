@@ -14,6 +14,7 @@
 //  good port must reach it, so the zero means something.
 //
 
+import Network
 import XCTest
 @testable import OmniTAK
 
@@ -353,5 +354,28 @@ final class DataPackagePortRangeTests: XCTestCase {
             XCTAssertEqual(manager.recentImports.first?.itemsImported, 0, "port \(bad): the config was not imported")
         }
         XCTAssertEqual(ServerManager.shared.servers, savedBefore, "no server record was saved")
+    }
+}
+
+// MARK: - UAS vehicle link
+
+/// The UAS Connect form's port field reaches `MAVLinkConnection.connect`, which
+/// turned the number into a UInt16 with UInt16(_:) and trapped on 70000 or -1.
+final class MAVLinkPortRangeTests: XCTestCase {
+
+    func testAVehiclePortThatIsNotAPortFailsTheLinkInsteadOfTrapping() {
+        for bad in [70000, 65536, 0, -1] {
+            let link = MAVLinkConnection()
+            var reported: NWConnection.State?
+            link.onStateChange = { reported = $0 }
+
+            link.connect(host: "127.0.0.1", port: bad)
+
+            guard case .failed(let error)? = reported, case .posix(let code) = error else {
+                return XCTFail("port \(bad): expected the link to fail with EINVAL, got \(String(describing: reported))")
+            }
+            XCTAssertEqual(code, .EINVAL, "port \(bad)")
+            link.disconnect()
+        }
     }
 }
