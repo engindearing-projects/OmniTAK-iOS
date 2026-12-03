@@ -523,7 +523,8 @@ class MeshtasticBLEClient: NSObject, ObservableObject {
         print("   ✅ ATAK plugin → CoTEvent uid=\(cot.uid) type=\(cot.type) callsign=\(cot.detail.callsign)")
         let eventType: CoTEventType = ATAKPluginParser.classify(cot)
         DispatchQueue.main.async {
-            CoTEventHandler.shared.handle(event: eventType)
+            // #167: heard over the Meshtastic mesh, not through a TAK server.
+            CoTEventHandler.shared.handle(event: eventType, source: .mesh("Meshtastic"))
         }
     }
 
@@ -735,7 +736,8 @@ class MeshtasticBLEClient: NSObject, ObservableObject {
         }
         print("   ✅ TAKPacketV2 → marker CoTEvent uid=\(event.uid) type=\(event.type) callsign=\(event.detail.callsign)")
         DispatchQueue.main.async {
-            CoTEventHandler.shared.handle(event: .positionUpdate(event))
+            // #167: heard over the Meshtastic mesh, not through a TAK server.
+            CoTEventHandler.shared.handle(event: .positionUpdate(event), source: .mesh("Meshtastic"))
         }
     }
 

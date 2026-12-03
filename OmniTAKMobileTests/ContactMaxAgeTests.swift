@@ -12,6 +12,7 @@
 //
 
 import XCTest
+import Combine
 @testable import OmniTAK
 
 // MARK: - Fixtures
@@ -174,12 +175,24 @@ final class ContactMaxAgeAppliesToTests: XCTestCase {
         }
     }
 
-    func testAReportFromAMeshRadioOrThisDeviceDoesNotApply() {
-        XCTAssertFalse(applies(report(receivedAt: t0, source: .mesh("Meshtastic"))))
-        XCTAssertFalse(applies(report(receivedAt: t0, source: .local)))
-        XCTAssertFalse(applies(report(receivedAt: t0, source: CoTSource(transport: .other, detail: "x"))))
+    func testAReportHeardOverAMeshRadioAppliesAndOneFromThisDeviceDoesNot() {
+        // #167: a teammate heard only over a mesh radio is aged like one heard through a
+        // server, as on Android. What is left of the transport check is this device and a
+        // transport the app does not know.
+        XCTAssertTrue(applies(report(receivedAt: t0, source: .mesh("Meshtastic"))))
+        XCTAssertTrue(applies(report(receivedAt: t0, source: .mesh("MeshCore"))))
         XCTAssertTrue(applies(report(receivedAt: t0, source: .takServer(nil))))
         XCTAssertTrue(applies(report(receivedAt: t0, source: nil)), "no source recorded: judged by the rest")
+        XCTAssertFalse(applies(report(receivedAt: t0, source: .local)))
+        XCTAssertFalse(applies(report(receivedAt: t0, source: CoTSource(transport: .other, detail: "x"))))
+    }
+
+    func testMeshNodeMarkersStayOutWhateverTheirSource() {
+        // The mesh layer's own node markers have their own lifetime. Tagging them as heard
+        // over the mesh does not bring them under the max age.
+        for uid in ["mesh-00be0001", "MESHCORE-DEADBEEFCAFE", "MESHTASTIC-abcdef01"] {
+            XCTAssertFalse(applies(report(uid: uid, receivedAt: t0, source: .mesh("Meshtastic"))), uid)
+        }
     }
 
     func testASavedContactAppliesOnlyWhenItWasSavedFromAQualifyingReport() {
@@ -748,5 +761,194 @@ final class ContactRemovalKeepsChatTests: XCTestCase {
         manager.removeParticipants(ids: ["ANDROID-not-there"])
 
         XCTAssertEqual(manager.participants.map(\.id), ["ANDROID-a"])
+    }
+}
+
+
+// MARK: - A teammate heard only over a mesh radio (#167)
+
+// Android stamps `how` = `m-g` on a TAKPacket PLI and on an ATAK-plugin packet that names no
+// `how`, and ages a teammate heard only over a mesh radio like one heard through a server. iOS
+// built those events with no `how`, let the handler tag them as heard through a TAK server (it
+// does when the ingest names no source), and skipped any report that was not from one.
+
+/// A friendly position report with no `how`, as a mesh teammate's phone would send it.
+private func meshPosition(uid: String = "ANDROID-meshonly", type: String = "a-f-G-U-C") -> CoTEvent {
+    CoTEvent(
+        uid: uid, type: type, time: t0,
+        point: CoTPoint(lat: 47.6062, lon: -122.3321, hae: 56, ce: 9999, le: 9999),
+        detail: CoTDetail(callsign: "MESH-1", team: "Cyan", teamRole: "TeamMember", speed: nil, course: nil,
+                          remarks: nil, battery: 85, device: nil, platform: nil)
+    )
+}
+
+final class MeshContactMaxAgeTests: XCTestCase {
+
+    private let selfUID = "OMNI-iOS-1234ABCD"
+
+    /// The report as a radio client parses it from a TAKPacket, and as the handler then stores
+    /// it for a report heard over a Meshtastic radio.
+    private func heardOverMesh(uid: String = "ANDROID-meshonly", at received: Date) throws -> CoTEvent {
+        let bytes = try XCTUnwrap(TAKPacketCodec.encode(meshPosition(uid: uid)))
+        var event = try XCTUnwrap(ATAKPluginParser.parse(bytes))
+        event.receivedAt = received
+        event.source = .mesh("Meshtastic")
+        return event
+    }
+
+    /// A TAKMessage (portnum 72) whose CoTEvent names `how` only when given one.
+    private func takMessage(uid: String, how: String?) -> Data {
+        func varint(_ value: UInt64) -> [UInt8] {
+            var out: [UInt8] = []
+            var rest = value
+            while rest > 0x7F { out.append(UInt8(rest & 0x7F) | 0x80); rest >>= 7 }
+            out.append(UInt8(rest))
+            return out
+        }
+        func string(_ field: Int, _ text: String) -> [UInt8] {
+            varint(UInt64(field << 3 | 2)) + varint(UInt64(text.utf8.count)) + Array(text.utf8)
+        }
+        func double(_ field: Int, _ value: Double) -> [UInt8] {
+            varint(UInt64(field << 3 | 1)) + (0..<8).map { UInt8((value.bitPattern >> (8 * UInt64($0))) & 0xFF) }
+        }
+        var cotEvent = string(1, "a-f-G-U-C") + string(5, uid)
+        if let how { cotEvent += string(9, how) }
+        cotEvent += double(10, 47.6062) + double(11, -122.3321)
+        return Data(varint(UInt64(2 << 3 | 2)) + varint(UInt64(cotEvent.count)) + cotEvent)
+    }
+
+    // MARK: how
+
+    func testATAKPacketPLIIsAMachineReport() throws {
+        let bytes = try XCTUnwrap(TAKPacketCodec.encode(meshPosition()))
+        let packet = try XCTUnwrap(TAKPacketCodec.decode(bytes))
+        XCTAssertEqual(TAKPacketCodec.toCoTEvent(packet)?.how, "m-g")
+        XCTAssertEqual(ATAKPluginParser.parse(bytes)?.how, "m-g", "the entry the radio clients use")
+    }
+
+    func testATAKMessageThatNamesNoHowIsAMachineReport() throws {
+        // The XML the parser rebuilds says m-g for it; the event now says so too.
+        let event = try XCTUnwrap(ATAKPluginParser.parse(takMessage(uid: "ANDROID-nohow", how: nil)))
+        XCTAssertEqual(event.how, "m-g")
+    }
+
+    func testATAKMessageKeepsTheHowItCarries() throws {
+        let event = try XCTUnwrap(ATAKPluginParser.parse(takMessage(uid: "ANDROID-placed", how: "h-g-i-g-o")))
+        XCTAssertEqual(event.how, "h-g-i-g-o", "a marker a person placed is not taken for a position report")
+        var stored = event
+        stored.receivedAt = t0
+        stored.source = .mesh("Meshtastic")
+        XCTAssertFalse(ContactMaxAge.appliesTo(stored, selfUID: selfUID))
+    }
+
+    // MARK: the rule
+
+    func testAMeshHeardPositionReportIsGoverned() throws {
+        let event = try heardOverMesh(at: t0)
+        XCTAssertTrue(ContactMaxAge.appliesTo(event, selfUID: selfUID))
+    }
+
+    func testAMeshOnlyTeammateGoesQuietIsHiddenThenRemovedAndComesBack() throws {
+        let uid = "ANDROID-meshonly"
+        func outcome(_ quiet: Double, after report: CoTEvent) -> ContactMaxAge.Outcome {
+            ContactMaxAge.evaluate(now: t0.addingTimeInterval(minutes(quiet)), maxAgeMinutes: 30, selfUID: selfUID,
+                                   events: [report], participants: [])
+        }
+        let first = try heardOverMesh(at: t0)
+
+        XCTAssertTrue(outcome(29, after: first).hidden.isEmpty, "still fresh")
+        XCTAssertEqual(outcome(31, after: first).hidden[uid], t0, "hidden once it is as old as the max age")
+        XCTAssertTrue(outcome(31, after: first).removed.isEmpty)
+        XCTAssertEqual(outcome(61, after: first).removed, [uid], "removed at twice the max age")
+
+        // The next packet makes it fresh at once.
+        let next = try heardOverMesh(at: t0.addingTimeInterval(minutes(61)))
+        XCTAssertTrue(outcome(62, after: next).hidden.isEmpty)
+        XCTAssertTrue(outcome(62, after: next).removed.isEmpty)
+    }
+
+    func testTheHourlySweepLeavesAGovernedMeshContactToTheRule() throws {
+        // The sweep goes by the sender's clock and used to remove this contact after an hour
+        // whatever the setting said. With the rule on it is the rule's; with Never it is as it was.
+        let event = try heardOverMesh(at: t0)
+        let cutoff = Date().addingTimeInterval(60)   // the event's CoT time is now: older than this
+        XCTAssertFalse(ContactMaxAge.hourlySweepRemoves(event, cutoff: cutoff, maxAgeMinutes: 120, selfUID: selfUID))
+        XCTAssertTrue(ContactMaxAge.hourlySweepRemoves(event, cutoff: cutoff, maxAgeMinutes: ContactMaxAge.never, selfUID: selfUID))
+    }
+}
+
+// MARK: - What a radio's packets arrive as (#167)
+
+/// The real TCP client against a radio in the test process: a position report from a mesh-only
+/// teammate reaches the handler tagged as heard over the mesh. The Bluetooth client makes the same
+/// two calls and has no seam a test can drive.
+@MainActor
+final class MeshIngestSourceTests: XCTestCase {
+
+    private let teammate = "ANDROID-meshonly-ingest"
+    private let marker = "marker-AAAA1111-ingest"
+
+    private var savedParticipants: [ChatParticipant] = []
+    private var participantsOnDisk: [ChatParticipant] = []
+
+    override func setUp() async throws {
+        savedParticipants = ChatManager.shared.participants
+        participantsOnDisk = ChatPersistence.shared.loadParticipants()
+    }
+
+    /// The handler adds what it hears to the map's store and the contact list, and saves the list.
+    override func tearDown() async throws {
+        TAKService.shared.cotEvents.removeAll { $0.uid == teammate || $0.uid == marker }
+        ChatManager.shared.participants = savedParticipants
+        ChatPersistence.shared.saveParticipants(participantsOnDisk)
+    }
+
+    /// FromRadio { packet { from, to, decoded { portnum, payload } } }
+    private func frame(portnum: Int, payload: Data) -> ProtoFixture {
+        let data = ProtoFixture().varint(1, UInt64(portnum)).bytes(2, payload)
+        let packet = ProtoFixture().fixed32(1, 0x0000_BEEF).fixed32(2, 0xFFFF_FFFF).message(4, data)
+        return ProtoFixture().message(2, packet)
+    }
+
+    private func until(_ what: String, timeout: TimeInterval = 8, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting for \(what)")
+    }
+
+    /// Sends one packet from a radio to a TCP client and returns the position report the handler
+    /// publishes for `uid`.
+    private func heard(portnum: Int, payload: Data, uid: String) async throws -> CoTEvent {
+        let radio = LoopbackRadio(nodeNum: 0x0000_AAAA)
+        let port = try await radio.start()
+        let client = MeshtasticTCPClient()
+        var reports: [CoTEvent] = []
+        let subscription = CoTEventHandler.shared.positionUpdatePublisher.sink { reports.append($0) }
+        defer { subscription.cancel(); client.disconnect(); radio.stop() }
+
+        client.connect(host: "127.0.0.1", port: port)
+        // The radio has the connection once it has seen the client's config request.
+        try await until("the client to ask the radio for its config") { radio.configRequests > 0 }
+        radio.send(frame(portnum: portnum, payload: payload))
+        try await until("the report to reach the handler") { reports.contains { $0.uid == uid } }
+        return try XCTUnwrap(reports.last(where: { $0.uid == uid }))
+    }
+
+    func testATeammatesPositionOverTheRadioIsMeshHeardAndMachineReported() async throws {
+        let payload = try XCTUnwrap(TAKPacketCodec.encode(meshPosition(uid: teammate)))
+        let event = try await heard(portnum: 72, payload: payload, uid: teammate)
+
+        XCTAssertEqual(event.source, .mesh("Meshtastic"), "not tagged as heard through a TAK server")
+        XCTAssertEqual(event.source?.label, "Mesh: Meshtastic")
+        XCTAssertEqual(event.how, "m-g")
+        XCTAssertTrue(ContactMaxAge.appliesTo(event, selfUID: nil), "so the max age governs it")
+    }
+
+    func testADroppedMarkerOverTheRadioIsMeshHeardAndNotGoverned() async throws {
+        let payload = try XCTUnwrap(TAKPacketV2Codec.encodeMarker(meshPosition(uid: marker, type: "b-m-p-s-m")))
+        let event = try await heard(portnum: 78, payload: payload, uid: marker)
+
+        XCTAssertEqual(event.source, .mesh("Meshtastic"))
+        XCTAssertFalse(ContactMaxAge.appliesTo(event, selfUID: nil), "a dropped marker is not a contact")
     }
 }
