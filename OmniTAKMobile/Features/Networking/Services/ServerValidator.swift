@@ -449,7 +449,7 @@ class ServerValidator {
     }
 
     private func isValidPort(_ port: Int) -> Bool {
-        return port > 0 && port <= 65535
+        return TAKPort.isValid(port)
     }
 
     private func detectPortMismatch(port: Int, isEnrollment: Bool, useTLS: Bool) -> ValidationIssue? {
@@ -499,6 +499,35 @@ class ServerValidator {
         }
 
         return nil
+    }
+}
+
+// MARK: - Port Range
+
+/// A TCP/UDP port as a server record stores it: 1 through 65535.
+///
+/// A port that reaches a `TAKServer` from outside the app (an enrollment link, a
+/// QR code, a data package, a form) is an `Int`, and `UInt16(_:)` traps on one
+/// that does not fit: `port=70000` or `port=-1` crashed the app, in the enrollment
+/// paths after the certificate had already been stored (#177). This is the one
+/// place that says whether such a number is a port, and the way to turn it into
+/// the `UInt16` a record stores. `ServerValidator` uses the same range.
+enum TAKPort {
+    static let range = 1...65535
+
+    static func isValid(_ value: Int) -> Bool {
+        range.contains(value)
+    }
+
+    /// `value` as the port a server record stores, nil when it is not a port
+    /// (0, a negative number, or above 65535).
+    static func validated(_ value: Int) -> UInt16? {
+        isValid(value) ? UInt16(value) : nil
+    }
+
+    /// What to tell the operator about a number that is not a port.
+    static func rejection(_ value: Int) -> String {
+        "Port \(value) is not valid. A port is a number from 1 to 65535."
     }
 }
 

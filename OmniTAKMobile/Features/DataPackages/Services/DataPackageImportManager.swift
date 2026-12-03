@@ -411,11 +411,18 @@ class DataPackageImportManager: ObservableObject {
         let decoder = JSONDecoder()
         let config = try decoder.decode(ServerConfig.self, from: data)
 
+        // A package can say any number, and UInt16(_:) traps on one that is not
+        // a port (70000, -1). Skip this config as unreadable instead (#177).
+        guard let port = TAKPort.validated(config.port) else {
+            print("   Server config for \(config.host) skipped: \(TAKPort.rejection(config.port))")
+            throw ImportError.configParsingFailed(TAKPort.rejection(config.port))
+        }
+
         // Create TAKServer
         let server = TAKServer(
             name: config.name ?? "Imported Server",
             host: config.host,
-            port: UInt16(config.port),
+            port: port,
             protocolType: config.protocolType ?? "tcp",
             useTLS: config.useTLS ?? false,
             isDefault: false,
