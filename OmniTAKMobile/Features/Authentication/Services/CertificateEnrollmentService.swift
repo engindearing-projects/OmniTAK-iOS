@@ -96,6 +96,7 @@ enum EnrollmentError: LocalizedError {
     case invalidCertificateFormat
     case passwordRequired
     case serverCreationFailed
+    case invalidPort(Int)
 
     var errorDescription: String? {
         switch self {
@@ -113,6 +114,8 @@ enum EnrollmentError: LocalizedError {
             return "Certificate password is required"
         case .serverCreationFailed:
             return "Failed to create server configuration"
+        case .invalidPort(let port):
+            return TAKPort.rejection(port)
         }
     }
 }
@@ -228,6 +231,16 @@ class CertificateEnrollmentService: ObservableObject {
         guard !password.isEmpty else {
             await MainActor.run { progress = .failed("Password required") }
             throw EnrollmentError.passwordRequired
+        }
+
+        // The port becomes the saved server's port once the certificates are
+        // imported, and the record cannot be built from a number that is not a
+        // port. A link or the manual form can say any number, so refuse it now,
+        // before anything is downloaded or stored (#177).
+        guard TAKPort.isValid(enrollmentURL.port) else {
+            let error = EnrollmentError.invalidPort(enrollmentURL.port)
+            await MainActor.run { progress = .failed(error.localizedDescription) }
+            throw error
         }
 
         // Download trust store
@@ -351,10 +364,15 @@ class CertificateEnrollmentService: ObservableObject {
     // MARK: - Server Configuration
 
     private func createServerConfiguration(enrollmentURL: TAKEnrollmentURL, certificateAlias: String, password: String) throws -> TAKServer {
+        // performEnrollment has already refused a bad port; this keeps the
+        // conversion itself from trapping whatever calls it (#177).
+        guard let port = TAKPort.validated(enrollmentURL.port) else {
+            throw EnrollmentError.invalidPort(enrollmentURL.port)
+        }
         let server = TAKServer(
             name: "TAK Server (\(enrollmentURL.server))",
             host: enrollmentURL.server,
-            port: UInt16(enrollmentURL.port),
+            port: port,
             protocolType: "ssl",
             useTLS: true,
             isDefault: false,

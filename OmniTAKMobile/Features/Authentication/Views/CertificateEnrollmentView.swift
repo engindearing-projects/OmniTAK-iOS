@@ -519,11 +519,26 @@ struct CertificateEnrollmentView: View {
             return
         }
 
+        // A QR code can carry any number, and UInt16(_:) traps on one that is
+        // not a port (70000, -1). Show it where an enrollment failure shows,
+        // then scan again, rather than build a record from it (#177).
+        guard let streamingPort = TAKPort.validated(port) else {
+            enrollmentService.progress = .failed(TAKPort.rejection(port))
+            enrollmentTask = Task {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                await MainActor.run {
+                    enrollmentService.reset()
+                    qrScanner.startScanning()
+                }
+            }
+            return
+        }
+
         // Create and add the server
         let server = TAKServer(
             name: serverName,
             host: host,
-            port: UInt16(port),
+            port: streamingPort,
             protocolType: useTLS ? "ssl" : "tcp",
             useTLS: useTLS,
             isDefault: false

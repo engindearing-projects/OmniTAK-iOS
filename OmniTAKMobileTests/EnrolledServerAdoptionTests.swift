@@ -25,8 +25,9 @@ private enum EnrollmentRecords {
 
     /// What `CSREnrollmentConfiguration.makeServer` builds after an enrollment: a new id
     /// every time, a name made from the host, a certificate named for the host.
+    /// `makeServer` throws for a port that is not one (#177); the ports used here are.
     static func enrolled(host: String = "tak.example.com", port: Int = 8089) -> TAKServer {
-        CSREnrollmentConfiguration(
+        try! CSREnrollmentConfiguration(
             serverHost: host, serverPort: port, enrollmentPort: 8446,
             username: "operator", password: "pw", useSSL: true, trustSelfSignedCerts: true
         ).makeServer()
