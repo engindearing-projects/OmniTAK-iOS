@@ -114,9 +114,12 @@ enum ContactMaxAge {
     /// 5. its uid does not start with `RID-` (Remote ID drones) or `mesh-`,
     ///    `MESHCORE-`, `MESHTASTIC-` (mesh nodes); those have their own layers.
     ///
-    /// One more condition than Android: an event the app tagged as arriving over a
-    /// mesh radio or from this device (`CoTSource`) is also left alone. In practice
-    /// those carry no `how` or have a mesh uid, so it only guards against odd cases.
+    /// One more condition than Android: an event the app tagged as coming from this
+    /// device or from a transport it does not know (`CoTSource` `.local`, `.other`) is
+    /// also left alone. A teammate heard through a TAK server and one heard only over
+    /// a mesh radio are governed alike, as on Android (#167). In practice a local
+    /// report carries no `how` or has a mesh uid, so the check only guards against
+    /// odd cases.
     ///
     /// Anything unclear is left alone, so the worst a wrong call does is keep today's
     /// behaviour.
@@ -124,7 +127,7 @@ enum ContactMaxAge {
         guard event.type.lowercased().hasPrefix("a-f-") else { return false }
         guard let how = event.how, how.lowercased().hasPrefix("m-") else { return false }
         guard isOperatorUID(event.uid, selfUID: selfUID) else { return false }
-        if let transport = event.source?.transport, transport != .takServer { return false }
+        if let transport = event.source?.transport, transport != .takServer, transport != .mesh { return false }
         return true
     }
 

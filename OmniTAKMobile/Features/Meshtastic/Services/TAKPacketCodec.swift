@@ -793,7 +793,10 @@ extension TAKPacketCodec {
             type: "a-f-G-U-C",
             time: receiveTime,
             point: CoTPoint(lat: lat, lon: lon, hae: hae, ce: 9999, le: 9999),
-            detail: detail
+            detail: detail,
+            // #167: a TAKPacket PLI is a device reporting its own position (m-g, as
+            // on Android), which is what the contact max age governs.
+            how: "m-g"
         )
     }
 
