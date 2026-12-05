@@ -113,6 +113,20 @@ class PointDropperService: ObservableObject {
         )
     }
 
+    /// A marker the operator drops from the map: the radial menu, the Drop Pin button, the cursor and
+    /// the bar's Drop Pin shortcut. It is the kind they picked, and it goes to the team at once, as a
+    /// drop from the Point Drop tool does (that tool's switch starts on).
+    ///
+    /// The kind is set first because the marker's name, CoT type and icon all come from
+    /// `currentAffiliation`, which starts on Hostile. Dropped without it, a Friendly pin was a Hostile
+    /// marker with a friendly name, and sent, it would have gone to the team as Hostile.
+    @discardableResult
+    func dropShared(affiliation: MarkerAffiliation, at coordinate: CLLocationCoordinate2D, name: String? = nil) -> PointMarker {
+        currentAffiliation = affiliation
+        let marker = quickDrop(at: coordinate, name: name, broadcast: true)
+        return getMarker(id: marker.id) ?? marker
+    }
+
     /// Quick drop a FEMA / IC marker at location. Issue #13 MVP — see
     /// `FemaIconSet.swift` for the SF-Symbols-vs-real-FEMA stand-in note.
     @discardableResult

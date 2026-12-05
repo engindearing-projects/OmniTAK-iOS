@@ -9,7 +9,9 @@
 //  broadcasting"). The screens carried on as if the marker had been sent: the Point Drop tool's
 //  "Broadcast immediately" switch and the antenna buttons of the marker list did nothing, and a
 //  marker dropped with the switch on was listed as SENT whether or not a server had it. The Edit
-//  Marker sheet's "Broadcast to TAK Server" switch only set that flag and sent nothing.
+//  Marker sheet's "Broadcast to TAK Server" switch only set that flag and sent nothing. The drops
+//  from the map (the radial menu, Drop Pin, the cursor) were never sent at all, and a Friendly Drop
+//  Pin was a Hostile marker with a friendly name.
 //
 //  These tests never call configure, the same as the app, and read what the server receives with an
 //  XML parser.
@@ -102,6 +104,60 @@ final class MarkerSendTests: LoopbackSendTestCase {
         markers.deleteAllMarkers()
         markers.currentAffiliation = .hostile
         super.tearDown()
+    }
+
+    // MARK: - From the map
+
+    /// What the long-press radial menu runs for a drop.
+    @discardableResult
+    private func dropFromTheRadialMenu(_ affiliation: MarkerAffiliation) -> PointMarker? {
+        let done = RadialMenuActionExecutor.execute(
+            action: .dropMarker(affiliation),
+            context: .empty(at: .zero, coordinate: spokane),
+            services: RadialMenuServices(pointDropperService: markers))
+        XCTAssertTrue(done)
+        return markers.markers.last
+    }
+
+    func testAMarkerDroppedFromTheRadialMenuReachesTheServer() throws {
+        connectAndWait()
+
+        let marker = try XCTUnwrap(dropFromTheRadialMenu(.friendly))
+
+        waitUntil("the dropped marker to reach the server") { !frames(withUID: marker.uid).isEmpty }
+        let frame = frames(withUID: marker.uid).first
+        XCTAssertEqual(frame?.type, MarkerAffiliation.friendly.cotType)
+        XCTAssertEqual(try event(of: frame).first("point")?.attributes["lat"], "\(spokane.latitude)")
+        XCTAssertEqual(markers.getMarker(id: marker.id)?.isBroadcast, true, "the list says SENT")
+    }
+
+    func testEveryAffiliationDroppedFromTheRadialMenuIsSentAsItself() throws {
+        connectAndWait()
+
+        for affiliation in MarkerAffiliation.allCases {
+            // The service starts on Hostile, and a drop of any other kind must not go out as that.
+            let marker = try XCTUnwrap(dropFromTheRadialMenu(affiliation))
+
+            waitUntil("the \(affiliation.displayName) marker to reach the server") { !frames(withUID: marker.uid).isEmpty }
+            let frame = frames(withUID: marker.uid).first
+            XCTAssertEqual(frame?.type, affiliation.cotType, affiliation.displayName)
+            XCTAssertEqual(try event(of: frame).first("affiliation")?.attributes["value"], affiliation.rawValue)
+            XCTAssertTrue(marker.name.hasPrefix(affiliation.shortCode + "-"), "\(marker.name) is named for what it is")
+            XCTAssertEqual(marker.affiliation, affiliation)
+        }
+    }
+
+    func testDropPinSendsAFriendlyMarkerWithTheCallsignItWasGiven() throws {
+        connectAndWait()
+
+        // What the Drop Pin button, the cursor and the bar's shortcut run: Friendly, named FRD-<number>.
+        let marker = markers.dropShared(affiliation: .friendly, at: spokane, name: "FRD-1234")
+
+        waitUntil("the pin to reach the server") { !frames(withUID: marker.uid).isEmpty }
+        let frame = frames(withUID: marker.uid).first
+        XCTAssertEqual(frame?.type, MarkerAffiliation.friendly.cotType)
+        XCTAssertEqual(try event(of: frame).first("contact")?.attributes["callsign"], "FRD-1234")
+        XCTAssertEqual(marker.affiliation, .friendly, "a Friendly pin is not a Hostile marker with a friendly name")
     }
 
     // MARK: - From the Point Drop tool
