@@ -130,6 +130,15 @@ class PluginSettingsManager: ObservableObject {
         "com.atakmap.android.xv.plugin",  // voice (PTT): opt-in, uses the microphone
     ]
 
+    /// Tool ids that belong to a registered OmniTAKPlugin but are not
+    /// reverse-DNS and not a `PluginID` case: the short id the Full Tools
+    /// grid, the Tools popup and the toolbar shortcuts use, mapped to the
+    /// plugin's id. Without an entry here `isToolEnabled` treats the id as an
+    /// unknown tool and answers "enabled" whatever the Plugins toggle says.
+    static let registeredPluginToolIDs: [String: String] = [
+        "adsb": "soy.engindearing.adsb",
+    ]
+
     /// One-time migration: copy any legacy fixed-capability ADS-B enable flag
     /// (`plugin_enabled_adsb`) onto the new registered-plugin key
     /// (`plugin_enabled_soy.engindearing.adsb`) so existing testers keep their
@@ -217,6 +226,13 @@ class PluginSettingsManager: ObservableObject {
         // Map tool ID to plugin
         if let plugin = PluginID(rawValue: toolID) {
             return isEnabled(plugin)
+        }
+
+        // Short tool id of a registered plugin (e.g. "adsb"): gate it by
+        // that plugin's enable flag instead of falling through to the
+        // unknown-tool default below.
+        if let pluginID = Self.registeredPluginToolIDs[toolID] {
+            return isRegisteredPluginEnabled(pluginID)
         }
 
         // Registered OmniTAKPlugin (reverse-DNS id, e.g. a radial action's
