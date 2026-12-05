@@ -24,6 +24,12 @@ class PointDropperService: ObservableObject {
     // TAK Service reference for broadcasting
     private weak var takService: TAKService?
 
+    /// Nothing in the app ever called `configure(takService:)`, so the reference stayed nil and every
+    /// broadcast stopped at "TAKService not configured for broadcasting": the Point Drop tool's switch,
+    /// the antenna buttons, and the share over the mesh that follows the server send. Fall back to the
+    /// app-wide TAK service.
+    private var effectiveTAKService: TAKService { takService ?? TAKService.shared }
+
     // Persistence
     private let persistence: PointMarkerPersistence
     private var cancellables = Set<AnyCancellable>()
@@ -51,7 +57,11 @@ class PointDropperService: ObservableObject {
 
     // MARK: - Marker CRUD Operations
 
-    /// Create a new point marker
+    /// Create a new point marker.
+    ///
+    /// A new marker is never marked as sent (`isBroadcast`, the list's "SENT"): `broadcastMarker`
+    /// marks it once a server has taken it, so a marker dropped with no server connected does not
+    /// claim it reached the team. The same goes for every quick drop below.
     @discardableResult
     func createMarker(
         name: String,
@@ -71,7 +81,7 @@ class PointDropperService: ObservableObject {
             remarks: remarks,
             saluteReport: saluteReport,
             createdBy: createdBy,
-            isBroadcast: broadcast
+            isBroadcast: false
         )
 
         markers.append(marker)
@@ -121,7 +131,7 @@ class PointDropperService: ObservableObject {
             affiliation: .neutral,
             coordinate: coordinate,
             femaIcon: icon,
-            isBroadcast: broadcast
+            isBroadcast: false
         )
 
         markers.append(marker)
@@ -166,7 +176,7 @@ class PointDropperService: ObservableObject {
             affiliation: .unknown,
             coordinate: coordinate,
             takIcon: icon,
-            isBroadcast: broadcast
+            isBroadcast: false
         )
 
         markers.append(marker)
@@ -212,7 +222,7 @@ class PointDropperService: ObservableObject {
             affiliation: affiliation,
             coordinate: coordinate,
             markersIcon: icon,
-            isBroadcast: broadcast
+            isBroadcast: false
         )
 
         markers.append(marker)
@@ -253,7 +263,7 @@ class PointDropperService: ObservableObject {
             affiliation: .unknown,
             coordinate: coordinate,
             googleIcon: icon,
-            isBroadcast: broadcast
+            isBroadcast: false
         )
 
         markers.append(marker)
@@ -293,7 +303,7 @@ class PointDropperService: ObservableObject {
             affiliation: .unknown,
             coordinate: coordinate,
             importedIconsetPath: iconsetPath,
-            isBroadcast: broadcast
+            isBroadcast: false
         )
         markers.append(marker)
         updateRecentMarkers(marker)
@@ -333,6 +343,19 @@ class PointDropperService: ObservableObject {
             #endif
             onEvent?(.markerUpdated(updatedMarker))
         }
+    }
+
+    /// Save an edit from the Edit Marker sheet. `share` is the sheet's "Broadcast to TAK Server" switch.
+    ///
+    /// With the switch on, the edited marker is sent, again if it was sent before, so teammates have
+    /// the edit under the same uid. The switch used to set the marker's flag and send nothing. The
+    /// SENT mark stays only while a server has taken the marker: switching on with no server
+    /// connected leaves it unsent, and switching off clears it.
+    func saveEdit(_ marker: PointMarker, share: Bool) {
+        var edited = marker
+        edited.isBroadcast = share && marker.isBroadcast
+        updateMarker(edited)
+        if share { broadcastMarker(edited) }
     }
 
     /// Delete a marker
@@ -418,13 +441,8 @@ class PointDropperService: ObservableObject {
 
     /// Broadcast a marker as CoT message
     func broadcastMarker(_ marker: PointMarker) {
-        guard let takService = takService else {
-            print("❌ TAKService not configured for broadcasting")
-            return
-        }
-
         let xml = MarkerCoTGenerator.generateCoT(for: marker, staleTime: defaultStaleTime)
-        let sentToServer = takService.sendCoT(xml: xml)
+        let sentToServer = effectiveTAKService.sendCoT(xml: xml)
 
         // Also push the marker over the mesh so it reaches off-grid peers on
         // Meshtastic PortNum 78 (TAKPacketV2). This is independent of the TAK
@@ -445,6 +463,12 @@ class PointDropperService: ObservableObject {
                 markers[index].isBroadcast = true
                 markers[index].touch()
                 saveMarkers()
+
+                // The recent markers hold copies of the markers, and their cards say BROADCAST from
+                // their own copy, so the copy is brought up to date too.
+                if let recent = recentMarkers.firstIndex(where: { $0.id == marker.id }) {
+                    recentMarkers[recent] = markers[index]
+                }
             }
 
             #if DEBUG
