@@ -413,6 +413,41 @@ final class VoicePluginTests: XCTestCase {
         XCTAssertEqual(r.tone, .off)
     }
 
+    /// Voice starts at launch only when OmniTAK was opened. A background
+    /// launch (iOS restoring the Talk channel after the app was closed, a
+    /// location or Bluetooth event) keeps voice off, and the restored Talk
+    /// channel is left.
+    func testVoiceAndTheRestoredTalkChannelWaitForOmniTAKToBeOpened() {
+        XCTAssertTrue(VoiceController.startsVoiceAtLaunch(appState: .active))
+        XCTAssertTrue(VoiceController.startsVoiceAtLaunch(appState: .inactive),
+                      "a normal launch is still inactive while it finishes launching")
+        XCTAssertFalse(VoiceController.startsVoiceAtLaunch(appState: .background))
+        XCTAssertTrue(NativePTTManager.keepsRestoredChannel(appState: .inactive))
+        XCTAssertFalse(NativePTTManager.keepsRestoredChannel(appState: .background))
+    }
+
+    func testABackgroundLaunchStartsVoiceOnlyOnceOmniTAKIsOpened() {
+        let bridge = FakeVoiceBridge()   // the controller holds it weakly
+        let controller = VoiceController(bridge: bridge)
+        controller.startWhenInForeground(appState: .background)
+        XCTAssertTrue(controller.startWhenActive)
+        XCTAssertEqual(controller.slots[0].state, .off, "nothing starts in the background")
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(controller.startWhenActive)
+        XCTAssertEqual(controller.slots[0].state, .noServer, "opening OmniTAK starts voice")
+        withExtendedLifetime(bridge) {}
+    }
+
+    func testQuittingOmniTAKCancelsAVoiceStartThatWasWaiting() {
+        let controller = VoiceController(bridge: FakeVoiceBridge())
+        controller.startWhenInForeground(appState: .background)
+        NotificationCenter.default.post(name: UIApplication.willTerminateNotification, object: nil)
+        XCTAssertFalse(controller.startWhenActive)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(controller.slots[0].state, .off)
+    }
+
     /// The panel's emergency row follows the host beacon, so an alert
     /// cancelled on the Emergency screen no longer shows as active.
     func testControllerFollowsTheHostEmergencyState() {

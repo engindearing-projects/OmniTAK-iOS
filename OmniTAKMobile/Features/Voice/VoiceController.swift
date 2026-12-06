@@ -173,12 +173,50 @@ final class VoiceController: ObservableObject {
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.releaseOnScreenPTT()
         })
-        // A speaker-mic switched on while the app was in the background.
+        // A speaker-mic switched on while the app was in the background; or
+        // voice held back by a background launch, now that OmniTAK is open.
         lifecycleObservers.append(NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self, self.started else { return }
+            guard let self = self else { return }
+            if self.startWhenActive {
+                self.startWhenActive = false
+                print("[Voice] OmniTAK is open — starting voice")
+                self.start()
+                return
+            }
+            guard self.started else { return }
             self.autoConnectSpeakerMicButton()
         })
+        // Quitting OmniTAK leaves voice: disconnect and give up iOS's Talk
+        // channel, which iOS would otherwise keep after the app is gone.
+        lifecycleObservers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.startWhenActive = false
+            guard self.started else { return }
+            print("[Voice] OmniTAK is quitting — leaving voice and the Talk channel")
+            self.stop()
+        })
+    }
+
+    /// Voice is held back until OmniTAK is opened (see startWhenInForeground).
+    private(set) var startWhenActive = false
+
+    /// Start voice at plugin activation, unless iOS launched OmniTAK in the
+    /// background (after it was closed: to restore the Talk channel, for a
+    /// location update, a Bluetooth event…). Then voice waits until the
+    /// operator opens OmniTAK, so closing the app keeps it off.
+    func startWhenInForeground(appState: UIApplication.State) {
+        guard Self.startsVoiceAtLaunch(appState: appState) else {
+            startWhenActive = true
+            print("[Voice] OmniTAK launched in the background — voice waits until it is opened")
+            return
+        }
+        start()
+    }
+
+    static func startsVoiceAtLaunch(appState: UIApplication.State) -> Bool {
+        appState != .background
     }
 
     deinit { lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) } }

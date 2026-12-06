@@ -37,7 +37,7 @@ final class VoicePlugin: OmniTAKPlugin {
         host.registerRadialAction(Self.radialItem) { _ in
             NotificationCenter.default.post(name: .openVoicePanel, object: nil)
         }
-        c.start()
+        c.startWhenInForeground(appState: UIApplication.shared.applicationState)
     }
 
     /// The map long-press menu entry that opens the X Voice panel.
