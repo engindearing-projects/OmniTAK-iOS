@@ -500,6 +500,51 @@ final class VoicePluginTests: XCTestCase {
         wait(for: [opened], timeout: 1)
     }
 
+    // MARK: Channel swap (TAK-XVoice ChannelSwap)
+
+    func testSwapStartsOnlyWithTwoLiveChannelsAndNobodyTalking() {
+        func decide(c1: Bool = true, ch1: UInt32? = 1, e2: Bool = true, c2: Bool = true,
+                    ch2: UInt32? = 2, tx: Bool = false, inFlight: Bool = false) -> VoiceController.SwapRefusal? {
+            switch VoiceController.decideSwap(slot1Connected: c1, ch1: ch1, slot2Enabled: e2, slot2Connected: c2,
+                                              ch2: ch2, transmitting: tx, swapInFlight: inFlight) {
+            case .success(let plan):
+                XCTAssertEqual(plan, VoiceController.SwapPlan(ch1From: ch1!, ch2From: ch2!))
+                return nil
+            case .failure(let e): return e.reason
+            }
+        }
+        XCTAssertNil(decide())
+        XCTAssertEqual(decide(inFlight: true), .swapInProgress)
+        XCTAssertEqual(decide(tx: true), .transmitting)
+        XCTAssertEqual(decide(c1: false), .notConnected)
+        XCTAssertEqual(decide(e2: false), .noChannel2)
+        XCTAssertEqual(decide(c2: false), .channel2NotJoined)
+        XCTAssertEqual(decide(ch2: nil), .channel2NotJoined)
+        XCTAssertEqual(decide(ch2: 1), .sameChannel)
+    }
+
+    /// Only a full swap counts before the deadline; after it, a half swap
+    /// is rolled back rather than leaving both sessions in one channel.
+    func testSwapResolvesOrRollsBackAHalfSwap() {
+        let plan = VoiceController.SwapPlan(ch1From: 1, ch2From: 2)
+        typealias R = VoiceController.SwapResolution
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 2, observed2: 1, timedOut: false), R.done)
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 2, observed2: 2, timedOut: false), R.wait)
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 2, observed2: 2, timedOut: true),
+                       R.rollBack(slot: 1, to: 1))
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 1, observed2: 1, timedOut: true),
+                       R.rollBack(slot: 2, to: 2))
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 1, observed2: 2, timedOut: true), R.nothingMoved)
+    }
+
+    func testSwapIsRefusedWithAReasonWhenVoiceIsOff() {
+        let controller = VoiceController(bridge: nil)
+        XCTAssertFalse(controller.canSwapChannels)
+        controller.swapChannels()
+        XCTAssertEqual(controller.notice, VoiceController.SwapRefusal.notConnected.message)
+        XCTAssertFalse(controller.swapInFlight)
+    }
+
     // MARK: Server-side channel links and admin moves (TAK-XVoice PR 151)
 
     func testLinkGraphFollowsFullListsDeltasAndRemovals() {
