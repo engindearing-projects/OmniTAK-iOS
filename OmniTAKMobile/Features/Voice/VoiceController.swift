@@ -549,7 +549,7 @@ final class VoiceController: ObservableObject {
     }
 
     /// Shared through a server link, not by being in the same channel.
-    private var slotsLinked: Bool { slotsShareAudio && !slotsShareChannel }
+    var slotsLinked: Bool { slotsShareAudio && !slotsShareChannel }
 
     /// Whether a frame from `session` on `slot` must not be played: slot 2's
     /// copy while the slots share audio, or our own other session's voice

@@ -81,29 +81,24 @@ private struct PTTSlotRow: View {
     private var status: VoiceController.SlotStatus { controller.slots[slot - 1] }
 
     private var pttButton: some View {
-        // Slot 2 is "ready" only when connected in its own channel (otherwise
-        // PTT 2 falls back to slot 1 and lights button 1).
-        let shared = slot == 2 && status.currentChannelId != nil
-            && status.currentChannelId == controller.slots[0].currentChannelId
+        // Sharing PTT 1's channel or linked to it on the server, PTT 2 talks
+        // on slot 1 (and lights button 1).
+        // Linked still works (PTT 2 talks on PTT 1), so it keeps its colour
+        // and gets a link badge; the same channel as PTT 1 is paused (grey).
+        let linked = slot == 2 && controller.slotsLinked
+        let shared = slot == 2 && controller.slotsShareAudio && !linked
         let ready = status.state == .connected && controller.slots[0].state == .connected && !shared
         let listenOnly = status.suppressed
         let tx = controller.transmittingSlot == slot
         let busy = controller.transmittingSlot != nil && !tx   // the other slot owns the mic
-        return ZStack {
-            Circle()
-                .fill(tx ? Color.red : (ready ? (slot == 1 ? Color.yellow : Color.cyan) : Color.gray))
-                .frame(width: 72, height: 72)
-                .shadow(radius: tx ? 10 : 4)
-            VStack(spacing: 1) {
-                Image("XVoiceSpeakerMic")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 26, height: 26)
-                Text(tx ? "TX \(slot)" : (listenOnly ? "LISTEN" : "PTT \(slot)")).font(.caption2.bold())
-            }
-            .foregroundColor(.black)
-        }
+        return PTTButtonFace(
+            slot: slot,
+            channel: status.currentChannelId == nil ? nil : status.currentChannelName,
+            ready: ready,
+            transmitting: tx,
+            listenOnly: listenOnly,
+            linked: linked
+        )
         .opacity(ready && !busy && !listenOnly ? 1 : 0.55)
         .contentShape(Circle())
         // @GestureState resets when the gesture ends OR is cancelled (sheet,
@@ -118,7 +113,61 @@ private struct PTTSlotRow: View {
             else { controller.pttUp(slot: slot, source: .onScreen) }
         }
         .onDisappear { controller.pttUp(slot: slot, source: .onScreen) }
-        .accessibilityLabel("Push to talk, slot \(slot)")
+        .accessibilityLabel("Push to talk \(slot), \(status.currentChannelId == nil ? "no channel" : status.currentChannelName)")
         .accessibilityHint("Press and hold to transmit on \(status.currentChannelName)")
+    }
+}
+
+/// The face of one on-screen PTT button: its colour, PTT number and the
+/// channel it's on (wrapped to two lines, shrunk to fit), plus a link badge
+/// when PTT 2's channel is linked to PTT 1's on the server.
+struct PTTButtonFace: View {
+    let slot: Int
+    let channel: String?
+    let ready: Bool
+    let transmitting: Bool
+    let listenOnly: Bool
+    var linked = false
+
+    static let diameter: CGFloat = 76
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            ZStack {
+                Circle()
+                    .fill(transmitting ? Color.red : (ready ? (slot == 1 ? Color.yellow : Color.cyan) : Color.gray))
+                    .frame(width: Self.diameter, height: Self.diameter)
+                    .shadow(radius: transmitting ? 10 : 4)
+                VStack(spacing: 1) {
+                    Image("XVoiceSpeakerMic")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 18, height: 18)
+                    Text(transmitting ? "TX \(slot)" : (listenOnly ? "LISTEN" : "PTT \(slot)"))
+                        .font(.system(size: 11, weight: .heavy))
+                    if let channel = channel, !channel.isEmpty {
+                        Text(channel)
+                            .font(.system(size: 9, weight: .semibold))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.75)
+                            .truncationMode(.tail)
+                            .frame(width: Self.diameter - 18)
+                    }
+                }
+                .foregroundColor(.black)
+            }
+            if linked {
+                Image(systemName: "link")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.blue))
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                    .offset(x: 2, y: -2)
+                    .accessibilityLabel("Linked to PTT 1's channel")
+            }
+        }
     }
 }
