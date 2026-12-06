@@ -85,34 +85,48 @@ struct VoicePluginSettingsView: View {
                 }
             }
 
-            Section("Connection") {
-                row("Slot 1 (VS1)", controller.slots[0].statusLine)
-                row("Slot 2 (VS2)", controller.isSlot2Enabled ? controller.slots[1].statusLine : "Off — pick a second channel")
-                row("Microphone", controller.micPermission)
-                if let n = controller.notice {
-                    Text(n).font(.footnote).foregroundColor(.orange)
-                }
-                HStack {
-                    Button(controller.slots[0].state == .off ? "Connect" : "Reconnect") { controller.reconnect() }
-                    Spacer()
-                    if controller.slots[0].state != .off {
-                        Button("Disconnect", role: .destructive) { controller.stop() }
-                    }
-                }
-            }
-
+            // One row per PTT button: its channel and how that channel's
+            // connection is doing. Tapping a row picks the channel.
             Section("Channels") {
                 NavigationLink {
                     VoiceChannelPicker(controller: controller, slot: 1)
                 } label: {
-                    row("PTT 1", controller.slots[0].currentChannelName)
+                    channelRow(VoiceChannelRow(slot: 1, status: controller.slots[0], slot2Enabled: true))
                 }
                 NavigationLink {
                     VoiceChannelPicker(controller: controller, slot: 2)
                 } label: {
-                    row("PTT 2", controller.isSlot2Enabled ? controller.slots[1].currentChannelName : "Off")
+                    channelRow(VoiceChannelRow(slot: 2, status: controller.slots[1],
+                                               slot2Enabled: controller.isSlot2Enabled))
                 }
                 .disabled(controller.slots[0].channels.isEmpty)
+                HStack {
+                    Button(controller.slots[0].state == .off ? "Connect" : "Reconnect") { controller.reconnect() }
+                        .buttonStyle(.borderless)
+                    Spacer()
+                    if controller.slots[0].state != .off {
+                        Button("Disconnect", role: .destructive) { controller.stop() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if controller.micPermission == "Denied" {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Microphone access is off, so X Voice can't transmit.",
+                              systemImage: "mic.slash")
+                            .font(.footnote).foregroundColor(.orange)
+                        Button("Open iOS Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                    }
+                }
+                if let n = controller.notice {
+                    Label(n, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundColor(.orange)
+                }
             }
 
             Section {
@@ -204,6 +218,68 @@ struct VoicePluginSettingsView: View {
             Text(label)
             Spacer()
             Text(value).foregroundColor(.secondary).multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func channelRow(_ r: VoiceChannelRow) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Circle().fill(r.tone.color).frame(width: 9, height: 9)
+                .accessibilityHidden(true)
+            Text(r.label)
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(r.title).foregroundColor(.primary)
+                Text(r.detail).font(.caption).foregroundColor(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What the settings screen shows for one PTT button: the channel it talks
+/// on, and that channel's connection state without repeating the name.
+struct VoiceChannelRow: Equatable {
+    enum Tone: Equatable {
+        case off, working, ok, warning, problem
+        var color: Color {
+            switch self {
+            case .off: return .gray
+            case .working: return .orange
+            case .ok: return .green
+            case .warning: return .yellow
+            case .problem: return .red
+            }
+        }
+    }
+
+    let label: String
+    let title: String
+    let detail: String
+    let tone: Tone
+
+    init(slot: Int, status: VoiceController.SlotStatus, slot2Enabled: Bool) {
+        label = "PTT \(slot)"
+        if slot == 2 && !slot2Enabled {
+            title = "Off"
+            detail = "Tap to pick a second channel"
+            tone = .off
+            return
+        }
+        title = status.currentChannelId == nil ? "No channel" : status.currentChannelName
+        // A connected slot's status line repeats the channel name
+        // ("Connected · Ops · listen only"); the row already shows it.
+        var line = status.statusLine
+        if status.currentChannelId != nil {
+            line = line.replacingOccurrences(of: " · \(status.currentChannelName)", with: "")
+        }
+        detail = line
+        switch status.state {
+        case .off: tone = .off
+        case .connecting, .reconnecting: tone = .working
+        case .connected:
+            tone = status.suppressed || line.hasPrefix("Same channel") ? .warning : .ok
+        case .noServer, .noCertificate, .failed: tone = .problem
         }
     }
 }
