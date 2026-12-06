@@ -655,6 +655,7 @@ final class VoiceController: ObservableObject {
 
     /// Take slot 2 down without forgetting its channel (it returns with slot 1).
     private func parkSlot2(_ why: String) {
+        cancelSwap()
         if burstSlot == 2 { endTX() }
         held[2] = []
         clients[2]?.stop(); clients[2] = nil
@@ -665,6 +666,7 @@ final class VoiceController: ObservableObject {
     }
 
     func stop() {
+        cancelSwap()
         started = false
         if burstSlot != nil { endTX() }
         held = [1: [], 2: []]
@@ -741,6 +743,173 @@ final class VoiceController: ObservableObject {
         }
     }
 
+    // MARK: - Channel swap (TAK-XVoice ChannelSwap)
+    //
+    // Swapping is how an operator changes which button keys which net: PTT 1
+    // is bound to slot 1 and PTT 2 to slot 2, so the channels move between
+    // the slots. Two self-moves on the two live sessions; either can be
+    // refused by the server, so a half-done swap is rolled back rather than
+    // left with both sessions in one channel. Talking is blocked meanwhile.
+
+    enum SwapRefusal: Equatable {
+        case swapInProgress, transmitting, notConnected, noChannel2, channel2NotJoined, sameChannel
+
+        var message: String {
+            switch self {
+            case .swapInProgress: return "A channel swap is already in progress."
+            case .transmitting: return "Release PTT before swapping channels."
+            case .notConnected: return "PTT 1 isn't connected to a channel yet."
+            case .noChannel2: return "Pick a channel for PTT 2 first, then swap."
+            case .channel2NotJoined: return "PTT 2 hasn't joined its channel yet. Try again in a moment."
+            case .sameChannel: return "PTT 1 and PTT 2 are in the same channel, so there's nothing to swap."
+            }
+        }
+    }
+
+    struct SwapPlan: Equatable {
+        let ch1From: UInt32
+        let ch2From: UInt32
+    }
+
+    /// Whether a swap may start, and the plan if so (ChannelSwap.decide).
+    static func decideSwap(slot1Connected: Bool, ch1: UInt32?, slot2Enabled: Bool, slot2Connected: Bool,
+                           ch2: UInt32?, transmitting: Bool, swapInFlight: Bool) -> Result<SwapPlan, SwapRefusalError> {
+        let refusal: SwapRefusal?
+        if swapInFlight { refusal = .swapInProgress }
+        else if transmitting { refusal = .transmitting }
+        else if !slot1Connected || ch1 == nil { refusal = .notConnected }
+        else if !slot2Enabled { refusal = .noChannel2 }
+        else if !slot2Connected || ch2 == nil { refusal = .channel2NotJoined }
+        else if ch1 == ch2 { refusal = .sameChannel }
+        else { refusal = nil }
+        if let r = refusal { return .failure(SwapRefusalError(reason: r)) }
+        return .success(SwapPlan(ch1From: ch1!, ch2From: ch2!))
+    }
+    struct SwapRefusalError: Error, Equatable { let reason: SwapRefusal }
+
+    enum SwapResolution: Equatable { case done, wait, rollBack(slot: Int, to: UInt32), nothingMoved }
+
+    /// What to do given where the server has put each slot (ChannelSwap.resolve).
+    /// Before the deadline only completion counts; after it a half swap is
+    /// rolled back.
+    static func resolveSwap(_ plan: SwapPlan, observed1: UInt32?, observed2: UInt32?, timedOut: Bool) -> SwapResolution {
+        let moved1 = observed1 == plan.ch2From, moved2 = observed2 == plan.ch1From
+        if moved1 && moved2 { return .done }
+        if !timedOut { return .wait }
+        if moved1 { return .rollBack(slot: 1, to: plan.ch1From) }
+        if moved2 { return .rollBack(slot: 2, to: plan.ch2From) }
+        return .nothingMoved
+    }
+
+    @Published private(set) var swapInFlight = false
+    private var swapPlan: SwapPlan?
+    private var swapRollingBack: Int?
+    private var swapDeadline: DispatchWorkItem?
+    private var swapSavedChannels: [Int: (name: String?, id: UInt32?)] = [:]
+    static let swapTimeout: TimeInterval = 5
+
+    private var swapDecision: Result<SwapPlan, SwapRefusalError> {
+        Self.decideSwap(slot1Connected: slots[0].state == .connected, ch1: slots[0].currentChannelId,
+                        slot2Enabled: isSlot2Enabled,
+                        slot2Connected: clients[2] != nil && slots[1].state == .connected,
+                        ch2: slots[1].currentChannelId, transmitting: burstSlot != nil,
+                        swapInFlight: swapInFlight)
+    }
+
+    /// True when the swap button would do something right now.
+    var canSwapChannels: Bool { if case .success = swapDecision { return true }; return false }
+
+    /// Swap PTT 1's and PTT 2's channels.
+    func swapChannels() {
+        let plan: SwapPlan
+        switch swapDecision {
+        case .failure(let e): notice = e.reason.message; return
+        case .success(let p): plan = p
+        }
+        guard let c1 = clients[1], let c2 = clients[2] else { return }
+        print("[Voice] swapping channels: PTT 1 \(plan.ch1From) → \(plan.ch2From), PTT 2 \(plan.ch2From) → \(plan.ch1From)")
+        held = [1: [], 2: []]
+        swapSavedChannels = [1: (configuredName(1), configuredId(1)), 2: (configuredName(2), configuredId(2))]
+        swapPlan = plan
+        swapRollingBack = nil
+        swapInFlight = true
+        notice = nil
+        c1.join(channelId: plan.ch2From)
+        c2.join(channelId: plan.ch1From)
+        armSwapDeadline()
+    }
+
+    private func armSwapDeadline() {
+        swapDeadline?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.evaluateSwap(timedOut: true) }
+        swapDeadline = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.swapTimeout, execute: w)
+    }
+
+    private func evaluateSwap(timedOut: Bool) {
+        guard swapInFlight, let plan = swapPlan else { return }
+        let o1 = slots[0].currentChannelId, o2 = slots[1].currentChannelId
+        if let k = swapRollingBack {
+            let home = k == 1 ? o1 == plan.ch1From : o2 == plan.ch2From
+            guard home || timedOut else { return }
+            finishSwap(ok: false, why: "The server refused part of the swap, so the channels were put back.")
+            return
+        }
+        switch Self.resolveSwap(plan, observed1: o1, observed2: o2, timedOut: timedOut) {
+        case .wait: return
+        case .done: finishSwap(ok: true, why: nil)
+        case .nothingMoved: finishSwap(ok: false, why: "The server didn't allow the swap. Both channels are unchanged.")
+        case .rollBack(let slot, let to):
+            print("[Voice] swap half done after \(Self.swapTimeout) s — moving PTT \(slot) back to \(to)")
+            swapRollingBack = slot
+            clients[slot]?.join(channelId: to)
+            armSwapDeadline()
+        }
+    }
+
+    private func finishSwap(ok: Bool, why: String?) {
+        swapDeadline?.cancel(); swapDeadline = nil
+        swapInFlight = false
+        swapPlan = nil
+        swapRollingBack = nil
+        if ok {
+            for slot in [1, 2] {
+                if let id = slots[slot - 1].currentChannelId {
+                    saveChannel(slot, id: id, name: slots[slot - 1].currentChannelName)
+                    lastChannelBySlot[slot] = id
+                }
+            }
+            print("[Voice] swap done: PTT 1 in \(slots[0].currentChannelName), PTT 2 in \(slots[1].currentChannelName)")
+            playStatus(.join)
+        } else {
+            restoreSwapSavedChannels()
+            print("[Voice] swap failed: \(why ?? "")")
+        }
+        swapSavedChannels = [:]
+        if let why = why { notice = why }
+        refreshStatusLine(1); refreshStatusLine(2)
+        nativePTT.updateDescriptor(name: systemChannelName())
+        checkSameChannel()
+    }
+
+    private func restoreSwapSavedChannels() {
+        for (slot, saved) in swapSavedChannels {
+            if let name = saved.name, let id = saved.id { saveChannel(slot, id: id, name: name) }
+            else if let name = saved.name { UserDefaults.standard.set(name, forKey: Self.channelKey(slot)) }
+        }
+    }
+
+    /// Abandon a swap (voice stopped, PTT 2 taken down): put the saved
+    /// channels back so the next connect goes where the operator had them.
+    private func cancelSwap() {
+        guard swapInFlight else { return }
+        print("[Voice] swap cancelled")
+        swapDeadline?.cancel(); swapDeadline = nil
+        swapInFlight = false; swapPlan = nil; swapRollingBack = nil
+        restoreSwapSavedChannels()
+        swapSavedChannels = [:]
+    }
+
     // MARK: - Status helpers
 
     private func setSlot(_ slot: Int, _ s: ConnState, _ line: String) {
@@ -752,6 +921,7 @@ final class VoiceController: ObservableObject {
     private func refreshStatusLine(_ slot: Int) {
         var st = slots[slot - 1]
         guard st.state == .connected else { return }
+        if swapInFlight { st.statusLine = "Swapping channels…"; slots[slot - 1] = st; return }
         var line = "Connected · \(st.currentChannelName)"
         if st.suppressed { line += " · listen only" }
         if slot == 2 && slotsShareChannel { line = "Same channel as PTT 1 — paused" }
@@ -907,6 +1077,11 @@ final class VoiceController: ObservableObject {
 
     func pttDown(slot: Int, source: PTTSource) {
         guard slot == 1 || slot == 2 else { return }
+        guard !swapInFlight else {
+            print("[Voice] PTT \(slot) ignored: channels are being swapped")
+            notice = "Swapping channels — press again in a moment."
+            return
+        }
         held[slot, default: []].insert(source)
         guard txState == .idle, pressedSlot == nil else { return }       // first press wins
 
@@ -1275,6 +1450,13 @@ extension VoiceController: MumbleClientDelegate {
         st.suppressed = suppressed
         st.settled = settled
         slots[slot - 1] = st
+        // Mid-swap the slots pass through each other's channel: don't save,
+        // pause or warn about it; the swap saves both channels when it's done.
+        if swapInFlight {
+            refreshStatusLine(slot)
+            evaluateSwap(timedOut: false)
+            return
+        }
         // Remember where the server actually put slot 1 (admin moves included).
         // Only when it's where we asked to be (or an adopted admin move) — a
         // refused or missing target must not overwrite the operator's choice.

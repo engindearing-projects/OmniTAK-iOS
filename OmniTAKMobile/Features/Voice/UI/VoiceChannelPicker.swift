@@ -40,6 +40,13 @@ struct VoiceChannelPicker: View {
             if let n = controller.notice {
                 Text(n).font(.footnote).foregroundColor(.orange)
             }
+            if controller.isSlot2Enabled {
+                Section {
+                    SwapChannelsButton(controller: controller)
+                } footer: {
+                    Text("PTT 1 moves to \(controller.slots[1].currentChannelName) and PTT 2 to \(controller.slots[0].currentChannelName).")
+                }
+            }
             if slot == 2 {
                 Section {
                     Button {

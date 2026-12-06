@@ -100,6 +100,9 @@ struct VoicePluginSettingsView: View {
                                                slot2Enabled: controller.isSlot2Enabled))
                 }
                 .disabled(controller.slots[0].channels.isEmpty)
+                if controller.isSlot2Enabled {
+                    SwapChannelsButton(controller: controller)
+                }
                 HStack {
                     Button(controller.slots[0].state == .off ? "Connect" : "Reconnect") { controller.reconnect() }
                         .buttonStyle(.borderless)
@@ -340,5 +343,27 @@ struct MicModeRow: View {
         case .wideSpectrum: return "Wide Spectrum"
         @unknown default: return "Automatic"
         }
+    }
+}
+
+/// Swaps PTT 1's and PTT 2's channels, so the other button keys each net.
+/// In the settings Channels section and in each channel picker.
+struct SwapChannelsButton: View {
+    @ObservedObject var controller: VoiceController
+
+    var body: some View {
+        Button {
+            controller.swapChannels()
+        } label: {
+            HStack {
+                Label(controller.swapInFlight ? "Swapping channels…" : "Swap PTT 1 and PTT 2 channels",
+                      systemImage: "arrow.up.arrow.down")
+                Spacer()
+                if controller.swapInFlight { ProgressView() }
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(!controller.canSwapChannels)
+        .accessibilityHint("PTT 1 moves to \(controller.slots[1].currentChannelName) and PTT 2 to \(controller.slots[0].currentChannelName)")
     }
 }
