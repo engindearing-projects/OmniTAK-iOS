@@ -87,7 +87,7 @@ struct VoicePluginSettingsView: View {
 
             // One row per PTT button: its channel and how that channel's
             // connection is doing. Tapping a row picks the channel.
-            Section("Channels") {
+            Section {
                 NavigationLink {
                     VoiceChannelPicker(controller: controller, slot: 1)
                 } label: {
@@ -127,6 +127,10 @@ struct VoicePluginSettingsView: View {
                     Label(n, systemImage: "exclamationmark.triangle")
                         .font(.footnote).foregroundColor(.orange)
                 }
+            } header: {
+                Text("Channels")
+            } footer: {
+                Text(Self.closingNote)
             }
 
             Section {
@@ -212,6 +216,9 @@ struct VoicePluginSettingsView: View {
         }
         .navigationTitle("X Voice")
     }
+
+    /// Under the Channels section: what closing OmniTAK does to voice.
+    static let closingNote = "Closing OmniTAK from the app switcher disconnects X Voice. Switching to another app or locking the phone keeps voice on."
 
     private func row(_ label: String, _ value: String) -> some View {
         HStack {
