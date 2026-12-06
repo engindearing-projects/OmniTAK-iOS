@@ -368,6 +368,51 @@ final class VoicePluginTests: XCTestCase {
         XCTAssertFalse(VoiceController.emergencyCancelHint(for: nil).contains("hold"))
     }
 
+    /// The settings screen has one row per PTT button: the channel name once,
+    /// with the connection state under it, and a status colour.
+    func testChannelRowShowsTheChannelOnceWithItsState() {
+        var s = VoiceController.SlotStatus()
+        s.channels = [.init(id: 7, name: "Ops")]
+        s.currentChannelId = 7
+        s.state = .connected
+        s.statusLine = "Connected · Ops · listen only"
+        s.suppressed = true
+        let r = VoiceChannelRow(slot: 1, status: s, slot2Enabled: false)
+        XCTAssertEqual(r.label, "PTT 1")
+        XCTAssertEqual(r.title, "Ops")
+        XCTAssertEqual(r.detail, "Connected · listen only")
+        XCTAssertEqual(r.tone, .warning)
+
+        s.suppressed = false
+        s.statusLine = "Connected · Ops"
+        XCTAssertEqual(VoiceChannelRow(slot: 1, status: s, slot2Enabled: true).detail, "Connected")
+        XCTAssertEqual(VoiceChannelRow(slot: 1, status: s, slot2Enabled: true).tone, .ok)
+
+        s.state = .reconnecting
+        s.statusLine = "Reconnecting in 5s"
+        XCTAssertEqual(VoiceChannelRow(slot: 1, status: s, slot2Enabled: true).tone, .working)
+
+        var failed = VoiceController.SlotStatus()
+        failed.state = .noServer
+        failed.statusLine = "No active TAK server"
+        let f = VoiceChannelRow(slot: 1, status: failed, slot2Enabled: true)
+        XCTAssertEqual(f.title, "No channel")
+        XCTAssertEqual(f.detail, "No active TAK server")
+        XCTAssertEqual(f.tone, .problem)
+    }
+
+    /// PTT 2 with no second channel says how to turn it on, whatever slot 2's
+    /// leftover status is.
+    func testChannelRowForAnUnusedPTT2SaysHowToPickOne() {
+        var s = VoiceController.SlotStatus()
+        s.statusLine = "Waiting for PTT 1"
+        let r = VoiceChannelRow(slot: 2, status: s, slot2Enabled: false)
+        XCTAssertEqual(r.label, "PTT 2")
+        XCTAssertEqual(r.title, "Off")
+        XCTAssertEqual(r.detail, "Tap to pick a second channel")
+        XCTAssertEqual(r.tone, .off)
+    }
+
     /// The panel's emergency row follows the host beacon, so an alert
     /// cancelled on the Emergency screen no longer shows as active.
     func testControllerFollowsTheHostEmergencyState() {
