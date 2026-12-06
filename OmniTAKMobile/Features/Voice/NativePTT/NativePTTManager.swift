@@ -71,7 +71,19 @@ final class NativePTTManager: NSObject {
                 }
                 self.manager = mgr
                 print("[NativePTT] channel manager ready (active channel: \(mgr?.activeChannelUUID?.uuidString ?? "none"))")
-                if mgr?.activeChannelUUID == Self.channelUUID { self.isJoined = true; self.configureChannel() }
+                if mgr?.activeChannelUUID == Self.channelUUID {
+                    self.isJoined = true
+                    // iOS kept the Talk channel after OmniTAK closed and
+                    // relaunched it in the background. Voice doesn't run until
+                    // OmniTAK is opened, so leave instead of showing a channel
+                    // nobody can hear on. It's rejoined when voice connects.
+                    if Self.keepsRestoredChannel(appState: UIApplication.shared.applicationState) {
+                        self.configureChannel()
+                    } else {
+                        print("[NativePTT] leaving the Talk channel iOS restored in the background")
+                        self.leave()
+                    }
+                }
                 if self.pendingJoin { self.join(name: self.currentDescriptorName) }
             }
         }
@@ -102,6 +114,12 @@ final class NativePTTManager: NSObject {
         pendingJoin = false
         print("[NativePTT] joining channel '\(name)'")
         mgr.requestJoinChannel(channelUUID: Self.channelUUID, descriptor: descriptor(name))
+    }
+
+    /// A channel iOS restores at launch is kept only if OmniTAK was opened,
+    /// matching VoiceController.startsVoiceAtLaunch.
+    static func keepsRestoredChannel(appState: UIApplication.State) -> Bool {
+        VoiceController.startsVoiceAtLaunch(appState: appState)
     }
 
     func leave() {
