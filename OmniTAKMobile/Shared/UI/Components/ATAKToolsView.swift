@@ -20,7 +20,7 @@ struct ATAKToolsView: View {
         if showDisabledTools {
             return ATAKTool.allTools
         } else {
-            return ATAKTool.allTools.filter { pluginManager.isToolEnabled($0.id) }
+            return ATAKTool.allTools.filter { pluginManager.isToolEnabled($0.enabledID) }
         }
     }
 
@@ -41,7 +41,7 @@ struct ATAKToolsView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 0) {
                         ForEach(visibleTools) { tool in
-                            let isEnabled = pluginManager.isToolEnabled(tool.id)
+                            let isEnabled = pluginManager.isToolEnabled(tool.enabledID)
                             ToolButton(
                                 tool: tool,
                                 isEnabled: isEnabled,
@@ -213,6 +213,12 @@ struct ATAKTool: Identifiable {
     let displayName: String
     let iconName: String
     let description: String
+    /// The registered plugin (reverse-DNS id) whose Settings → Plugins toggle
+    /// enables this tile, when it isn't the tile's own id.
+    var pluginID: String? = nil
+
+    /// The id `PluginSettingsManager.isToolEnabled` gates this tile by.
+    var enabledID: String { pluginID ?? id }
 
     /// Map-mode commands that live only in the grid (they drive map
     /// state via notifications/bindings, not sheets, so they aren't in
@@ -225,11 +231,13 @@ struct ATAKTool: Identifiable {
 
     /// Plugin panels that live only in the grid: they open a plugin's own
     /// panel, not a ToolRegistry sheet. Enabled state comes from the
-    /// plugin's Settings → Plugins toggle (PluginSettingsManager.isToolEnabled),
+    /// plugin's Settings → Plugins toggle (`pluginID`, through
+    /// PluginSettingsManager.isToolEnabled),
     /// so like every other tile, a switched-off plugin is greyed out, or
     /// hidden when "Show disabled tools" is off.
     private static let pluginPanelTools: [ATAKTool] = [
-        ATAKTool(id: "voice", displayName: "X Voice", iconName: "asset:XVoiceSpeakerMic", description: "Push-to-talk voice channels"),
+        ATAKTool(id: "voice", displayName: "X Voice", iconName: "asset:XVoiceSpeakerMic", description: "Push-to-talk voice channels",
+                 pluginID: "com.atakmap.android.xv.plugin"),
     ]
 
     /// Grid layout order. Sheet tools resolve through ToolRegistry (the

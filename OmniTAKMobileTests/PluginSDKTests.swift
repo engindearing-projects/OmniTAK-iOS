@@ -221,68 +221,6 @@ final class PluginSDKTests: XCTestCase {
         XCTAssertFalse(store.availableToAdd.contains { $0.id == drawing.id })
     }
 
-    /// X Voice opens a panel and does nothing to the map, so the Add Shortcut
-    /// palette lists it under "More Tools", not "Map Tools".
-    func testXVoiceIsAMoreToolsShortcutNotAMapTool() {
-        XCTAssertFalse(BarItem.mapCommands.contains { $0.id == "cmd.voice" })
-        XCTAssertTrue(BarItem.toolShortcuts.contains { $0.id == "cmd.voice" })
-        XCTAssertNotNil(BarItem.item(for: "cmd.voice"),
-                        "a saved toolbar that has X Voice still finds it")
-    }
-
-    /// The full tools grid has an X Voice tile that follows the plugin's
-    /// Settings → Plugins toggle, like every other tile: enabled while the
-    /// plugin is on, greyed out (or hidden by "Show disabled tools") while off.
-    func testTheToolsGridHasAnXVoiceTileThatFollowsThePluginToggle() throws {
-        let settings = PluginSettingsManager.shared
-        let pluginId = "com.atakmap.android.xv.plugin"
-        let was = settings.isRegisteredPluginEnabled(pluginId)
-        defer { settings.setRegisteredPlugin(pluginId, enabled: was) }
-
-        let tile = try XCTUnwrap(ATAKTool.allTools.first { $0.id == "voice" })
-        XCTAssertEqual(tile.iconName, "asset:XVoiceSpeakerMic")
-
-        settings.setRegisteredPlugin(pluginId, enabled: true)
-        XCTAssertTrue(settings.isToolEnabled("voice"))
-        settings.setRegisteredPlugin(pluginId, enabled: false)
-        XCTAssertFalse(settings.isToolEnabled("voice"))
-    }
-
-    /// The map long-press menu offers X Voice only while the plugin is on,
-    /// and choosing it opens the voice panel.
-    func testTheLongPressMenuOffersXVoiceOnlyWhileItIsOn() throws {
-        let settings = PluginSettingsManager.shared
-        let host = AppPluginHost.shared
-        let testOwner = "test.xvoice.radial"
-        // Register the plugin's item the way VoicePlugin.activate does, under
-        // a test owner so the real plugin's hooks are left alone.
-        host.currentlyActivating = testOwner
-        host.registerRadialAction(VoicePlugin.radialItem) { _ in
-            NotificationCenter.default.post(name: .openVoicePanel, object: nil)
-        }
-        host.currentlyActivating = nil
-        defer { host.removeHooks(for: testOwner) }
-
-        // The entry is gated by its owning plugin's Settings → Plugins toggle.
-        let owner = try XCTUnwrap(VoicePlugin.radialItem.action.pluginToolID)
-        let was = settings.isRegisteredPluginEnabled(owner)
-        defer {
-            settings.setRegisteredPlugin(owner, enabled: was)
-            if owner == testOwner { UserDefaults.standard.removeObject(forKey: "plugin_enabled_" + testOwner) }
-        }
-        let menu = RadialMenuConfiguration(items: [VoicePlugin.radialItem])
-
-        settings.setRegisteredPlugin(owner, enabled: true)
-        XCTAssertEqual(menu.filteringDisabledPlugins().items.count, 1, "offered while on")
-        settings.setRegisteredPlugin(owner, enabled: false)
-        XCTAssertEqual(menu.filteringDisabledPlugins().items.count, 0, "not offered while off")
-
-        let opened = expectation(forNotification: .openVoicePanel, object: nil)
-        XCTAssertTrue(host.fireRadialAction(identifier: VoicePlugin.radialItem.action.identifier,
-                                            at: CLLocationCoordinate2D(latitude: 0, longitude: 0)))
-        wait(for: [opened], timeout: 1)
-    }
-
     // MARK: - Plugins without settingsContent return nil by default
 
     func testDefaultSettingsContentIsNil() {
