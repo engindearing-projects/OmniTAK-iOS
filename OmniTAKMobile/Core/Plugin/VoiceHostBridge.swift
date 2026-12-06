@@ -89,4 +89,10 @@ protocol VoiceHostBridge: AnyObject {
     /// The host's Emergency screen, where an alert is cancelled. A speaker-mic
     /// whose emergency key is a single pulse (Inrico BT02) cannot cancel.
     func emergencyScreen() -> AnyView
+
+    /// An XML element to carry on every self position report (`<__xv …>`,
+    /// TAK-XVoice's presence), or nil to stop carrying it. Android X Voice
+    /// lists a Mumble user as an XV device only when that user's position
+    /// report has this detail with their Mumble session id.
+    func setSelfPresenceDetail(_ xml: String?)
 }

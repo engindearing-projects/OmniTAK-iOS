@@ -500,6 +500,42 @@ final class VoicePluginTests: XCTestCase {
         wait(for: [opened], timeout: 1)
     }
 
+    // MARK: XV presence (<__xv> on the self position report)
+
+    /// The same shape Android's XvCotPublisher sends and XvCotListener reads:
+    /// ver, uid, caps, server, mumbleSession, callsign, and <channels><ch/>.
+    func testPresenceDetailMatchesAndroidXVoice() {
+        let xml = VoiceController.presenceDetail(
+            version: "ios-0.2.0", uid: "ANDROID-abc", server: "tak.example.org", session: 178,
+            callsign: "ALPHA-1 <&>",
+            channels: [.init(id: 0, name: "Lobby"), .init(id: 30, name: "Texas \"TAK\" Team")])
+        XCTAssertEqual(xml,
+            "<__xv ver=\"ios-0.2.0\" uid=\"ANDROID-abc\" caps=\"\" server=\"tak.example.org\" mumbleSession=\"178\" callsign=\"ALPHA-1 &lt;&amp;&gt;\">"
+            + "<channels><ch name=\"Lobby\" id=\"0\"/><ch name=\"Texas &quot;TAK&quot; Team\" id=\"30\"/></channels></__xv>")
+        XCTAssertFalse(xml.contains("direct-call"), "iOS can't take XV private calls, so it must not offer them")
+        XCTAssertEqual(VoiceController.presenceDetail(version: "v", uid: "u", server: nil, session: nil,
+                                                      callsign: "", channels: []),
+                       "<__xv ver=\"v\" uid=\"u\" caps=\"\"/>")
+    }
+
+    func testThePositionReportCarriesAPluginDetailOnlyWhileSet() {
+        let svc = PositionBroadcastService.shared
+        defer { svc.setAdditionalSelfDetail(name: "__xv", xml: nil) }
+        let loc = CLLocation(latitude: 30, longitude: -97)
+        svc.setAdditionalSelfDetail(name: "__xv", xml: "<__xv ver=\"t\" uid=\"u\" caps=\"\" mumbleSession=\"5\"/>")
+        XCTAssertTrue(svc.generateSelfSACoT(location: loc).contains("<__xv ver=\"t\" uid=\"u\" caps=\"\" mumbleSession=\"5\"/>"))
+        svc.setAdditionalSelfDetail(name: "__xv", xml: nil)
+        XCTAssertFalse(svc.generateSelfSACoT(location: loc).contains("__xv"))
+    }
+
+    func testVoiceOffCarriesNoPresence() {
+        let bridge = FakeVoiceBridge()
+        let controller = VoiceController(bridge: bridge)
+        controller.start()   // no server: never connects
+        controller.stop()
+        XCTAssertTrue(bridge.presence.allSatisfy { $0 == nil }, "no __xv without a live voice session")
+    }
+
     // MARK: Channel swap (TAK-XVoice ChannelSwap)
 
     func testSwapStartsOnlyWithTwoLiveChannelsAndNobodyTalking() {
@@ -700,4 +736,6 @@ private final class FakeVoiceBridge: VoiceHostBridge {
     func isEmergencyActive() -> Bool { emergency.value }
     func emergencyActiveUpdates() -> AnyPublisher<Bool, Never> { emergency.eraseToAnyPublisher() }
     func emergencyScreen() -> AnyView { AnyView(EmptyView()) }
+    var presence: [String?] = []
+    func setSelfPresenceDetail(_ xml: String?) { presence.append(xml) }
 }

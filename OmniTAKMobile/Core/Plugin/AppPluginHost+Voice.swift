@@ -28,6 +28,10 @@ import SwiftUI
 
 extension AppPluginHost: VoiceHostBridge {
 
+    func setSelfPresenceDetail(_ xml: String?) {
+        PositionBroadcastService.shared.setAdditionalSelfDetail(name: "__xv", xml: xml)
+    }
+
     // MARK: - Transport (no-password, reuse-the-cert mTLS)
 
     func makeServerTLSConnection(host: String, port: UInt16) -> NWConnection? {
