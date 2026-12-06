@@ -123,6 +123,7 @@ final class VoiceController: ObservableObject {
     private var txSlotForAudio: Int?
     /// Same-channel state already logged (so it is logged once per change).
     private var loggedSameChannel = false
+    private var loggedLinked = false
 
     init(bridge: VoiceHostBridge?) {
         self.bridge = bridge
@@ -524,12 +525,41 @@ final class VoiceController: ObservableObject {
     /// Slot 2 is live and in its own channel (not shared with slot 1).
     private var isSlot2Usable: Bool {
         let s2 = slots[1]
-        return clients[2] != nil && s2.state == .connected && s2.currentChannelId != nil && !slotsShareChannel
+        return clients[2] != nil && s2.state == .connected && s2.currentChannelId != nil && !slotsShareAudio
     }
 
     private var slotsShareChannel: Bool {
         guard clients[2] != nil, let a = slots[0].currentChannelId, let b = slots[1].currentChannelId else { return false }
         return a == b
+    }
+
+    /// Server-side channel links, as slot 1's session sees them (slot 2's
+    /// until slot 1 has reported; same server, same tree).
+    private var linksBySlot: [Int: ChannelLinkGraph] = [:]
+    private var channelLinks: ChannelLinkGraph { linksBySlot[1] ?? linksBySlot[2] ?? ChannelLinkGraph() }
+    /// Each slot's own Mumble session id, to recognise our other session's audio.
+    private var sessionBySlot: [Int: UInt32] = [:]
+
+    /// Slot 1 and slot 2 hear the same audio: one channel, or channels linked
+    /// on the server (an admin linking them). Treated like one shared channel:
+    /// slot 2's copy isn't played and PTT 2 talks on slot 1.
+    var slotsShareAudio: Bool {
+        guard clients[2] != nil else { return false }
+        return channelLinks.shareAudio(slots[0].currentChannelId, slots[1].currentChannelId)
+    }
+
+    /// Shared through a server link, not by being in the same channel.
+    private var slotsLinked: Bool { slotsShareAudio && !slotsShareChannel }
+
+    /// Whether a frame from `session` on `slot` must not be played: slot 2's
+    /// copy while the slots share audio, or our own other session's voice
+    /// (a link sends it back to us).
+    static func dropsPlayback(slot: Int, session: UInt32, slotsShareAudio: Bool,
+                              sessionBySlot: [Int: UInt32]) -> Bool {
+        if slot == 2 && slotsShareAudio { return true }
+        let other = slot == 1 ? 2 : 1
+        if let mine = sessionBySlot[other], mine == session { return true }
+        return false
     }
 
     private static func sameName(_ a: String?, _ b: String?) -> Bool {
@@ -628,6 +658,7 @@ final class VoiceController: ObservableObject {
         if burstSlot == 2 { endTX() }
         held[2] = []
         clients[2]?.stop(); clients[2] = nil
+        sessionBySlot[2] = nil; linksBySlot[2] = nil
         var st = SlotStatus()
         st.statusLine = why
         slots[1] = st
@@ -641,6 +672,7 @@ final class VoiceController: ObservableObject {
         nativePTT.setActiveRemoteParticipant(nil)
         nativePTT.leave()
         clients.removeAll()
+        sessionBySlot.removeAll(); linksBySlot.removeAll()
         audio.stop()
         blePTT.stop()
         emergencyCancelTimer?.cancel(); emergencyCancelTimer = nil
@@ -723,20 +755,40 @@ final class VoiceController: ObservableObject {
         var line = "Connected · \(st.currentChannelName)"
         if st.suppressed { line += " · listen only" }
         if slot == 2 && slotsShareChannel { line = "Same channel as PTT 1 — paused" }
+        else if slot == 2 && slotsLinked { line = "Linked to PTT 1's channel · talks on PTT 1" }
         st.statusLine = line
         slots[slot - 1] = st
     }
 
     private func checkSameChannel() {
-        let same = slotsShareChannel
-        if same != loggedSameChannel {
+        let same = slotsShareAudio
+        let linked = slotsLinked
+        if same != loggedSameChannel || linked != loggedLinked {
             loggedSameChannel = same
-            print("[Voice] slot channels: VS1=\(slots[0].currentChannelId.map(String.init) ?? "nil") VS2=\(slots[1].currentChannelId.map(String.init) ?? "nil") configured VS1='\(configuredName(1) ?? "")' VS2='\(configuredName(2) ?? "")'")
-            print(same ? "[Voice] slots share a channel — PTT 2 falls back to slot 1, slot 2 RX muted"
+            loggedLinked = linked
+            print("[Voice] slot channels: VS1=\(slots[0].currentChannelId.map(String.init) ?? "nil") VS2=\(slots[1].currentChannelId.map(String.init) ?? "nil") configured VS1='\(configuredName(1) ?? "")' VS2='\(configuredName(2) ?? "")' linked=\(linked)")
+            print(same ? "[Voice] slots share audio (\(linked ? "linked on the server" : "same channel")) — PTT 2 falls back to slot 1, slot 2 RX muted"
                        : "[Voice] slots in separate channels again")
-            if same { notice = "The server put PTT 2 in PTT 1's channel — PTT 2 is paused. Pick another channel for PTT 2." }
+            if same {
+                notice = linked
+                    ? "PTT 1's and PTT 2's channels are linked on the server. You'll hear each transmission once, and PTT 2 talks on PTT 1's channel until they're unlinked."
+                    : "The server put PTT 2 in PTT 1's channel — PTT 2 is paused. Pick another channel for PTT 2."
+                // A PTT 2 burst on slot 2 would now reach PTT 1's channel too.
+                if burstSlot == 2 { endBurstForChannelChange("PTT 2's channel now shares audio with PTT 1") }
+            }
         }
         refreshStatusLine(2)
+    }
+
+    /// The server moved or linked the channel under a live transmission. End
+    /// it so the rest doesn't land on a channel the operator didn't key; like
+    /// the TX time limit, a fresh press is needed (TAK-XVoice PR 151).
+    private func endBurstForChannelChange(_ why: String) {
+        guard burstSlot != nil else { return }
+        print("[Voice] \(why) — ending the transmission in progress; press again to talk")
+        notice = "Your channel changed while you were talking. Release PTT and press again."
+        held = [1: [], 2: []]
+        stopBurst()
     }
 
     private func requestMic(_ done: @escaping (Bool) -> Void) {
@@ -1180,7 +1232,8 @@ extension VoiceController: MumbleClientDelegate {
         switch s {
         case .idle: break
         case .connecting: setSlot(slot, .connecting, "Connecting…")
-        case .connected:
+        case .connected(let session):
+            sessionBySlot[slot] = session
             if slot == 1 {
                 slot1WasConnected = true
                 nativePTT.join(name: systemChannelName())
@@ -1216,6 +1269,7 @@ extension VoiceController: MumbleClientDelegate {
         let slot = client.slot
         guard clients[slot] === client else { return }
         var st = slots[slot - 1]
+        let previousChannel = st.currentChannelId
         st.channels = ch.map { Channel(id: $0.key, name: $0.key == 0 ? "Lobby" : $0.value) }.sorted { $0.id < $1.id }
         st.currentChannelId = current
         st.suppressed = suppressed
@@ -1248,6 +1302,18 @@ extension VoiceController: MumbleClientDelegate {
         checkSameChannel()
         // If the slot that owns the mic just became listen-only, stop.
         if suppressed, burstSlot == slot { endTX() }
+        // Moved (by an admin, or a removed channel) while transmitting on it.
+        if burstSlot == slot, let prev = previousChannel, let cur = current, prev != cur {
+            endBurstForChannelChange("slot \(slot) moved from channel \(prev) to \(cur)")
+        }
+    }
+
+    func mumble(_ client: MumbleClient, linksChanged links: ChannelLinkGraph) {
+        let slot = client.slot
+        guard clients[slot] === client else { return }
+        linksBySlot[slot] = links
+        checkSameChannel()
+        refreshStatusLine(2)
     }
 
     func mumble(_ client: MumbleClient, joinRefused channelName: String) {
@@ -1263,8 +1329,11 @@ extension VoiceController: MumbleClientDelegate {
         let key = Self.speakerKey(slot: slot, session: session)
         DispatchQueue.main.async {
             guard self.clients[slot] === client else { return }   // stale (parked/stopped) client
-            // Slots sharing a channel would play every speaker twice: keep slot 1's copy.
-            if slot == 2 && self.slotsShareChannel { return }
+            // Slots sharing audio (one channel, or linked on the server) would
+            // play every speaker twice: keep slot 1's copy. Never play our own
+            // other session, which a link sends back to us.
+            if Self.dropsPlayback(slot: slot, session: session, slotsShareAudio: self.slotsShareAudio,
+                                  sessionBySlot: self.sessionBySlot) { return }
             if !opus.isEmpty { self.audio.playOpus(opus, speaker: key, slot: slot) }
             if terminator { self.audio.endOfStream(speaker: key) }
             if terminator { self.speakerLastHeard[key] = nil }
