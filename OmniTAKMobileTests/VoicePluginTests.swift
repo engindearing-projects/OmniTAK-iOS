@@ -413,6 +413,53 @@ final class VoicePluginTests: XCTestCase {
         XCTAssertEqual(r.tone, .off)
     }
 
+    // MARK: Server-side channel links and admin moves (TAK-XVoice PR 151)
+
+    func testLinkGraphFollowsFullListsDeltasAndRemovals() {
+        var g = ChannelLinkGraph()
+        XCTAssertTrue(g.apply(channel: 1, links: [2], linksAdd: [], linksRemove: []))
+        XCTAssertTrue(g.shareAudio(1, 2))
+        XCTAssertTrue(g.shareAudio(2, 1), "links are symmetric")
+        XCTAssertFalse(g.apply(channel: 1, links: [], linksAdd: [], linksRemove: []),
+                       "a ChannelState without link fields (a rename) leaves links alone")
+        g.apply(channel: 2, links: [], linksAdd: [3], linksRemove: [])
+        XCTAssertTrue(g.shareAudio(1, 3), "links carry audio transitively, as Murmur does")
+        g.apply(channel: 1, links: [4], linksAdd: [], linksRemove: [])
+        XCTAssertFalse(g.shareAudio(1, 2), "a full list replaces the channel's links")
+        XCTAssertTrue(g.shareAudio(1, 4))
+        g.apply(channel: 2, links: [], linksAdd: [], linksRemove: [3])
+        XCTAssertFalse(g.shareAudio(2, 3))
+        XCTAssertTrue(g.remove(channel: 4))
+        XCTAssertFalse(g.shareAudio(1, 4))
+        XCTAssertTrue(g.shareAudio(5, 5), "the same channel always shares audio")
+        XCTAssertFalse(g.shareAudio(nil, 5), "a slot in no channel shares nothing")
+    }
+
+    func testRepeatedLinkFieldsParseUnpackedAndPacked() {
+        // ChannelState: channel_id 1 = 7, links 4 = [2, 300] unpacked, links_add 6 = [5, 6] packed.
+        let msg = Data([0x08, 7, 0x20, 2, 0x20, 0xAC, 0x02, 0x32, 2, 5, 6])
+        let f = MumbleProtoFields(msg)
+        XCTAssertEqual(f?.uint32(1), 7)
+        XCTAssertEqual(f?.uint32s(4), [2, 300])
+        XCTAssertEqual(f?.uint32s(6), [5, 6])
+        XCTAssertEqual(f?.uint32s(7), [])
+    }
+
+    /// Linked or shared channels: slot 2's copy of each talker isn't played.
+    /// Our own voice coming back on our other session is never played (the
+    /// "heard myself" full-duplex echo with linked channels).
+    func testPlaybackDropsSharedCopiesAndOurOwnOtherSession() {
+        let sessions: [Int: UInt32] = [1: 10, 2: 20]
+        XCTAssertTrue(VoiceController.dropsPlayback(slot: 2, session: 99, slotsShareAudio: true, sessionBySlot: sessions))
+        XCTAssertFalse(VoiceController.dropsPlayback(slot: 1, session: 99, slotsShareAudio: true, sessionBySlot: sessions))
+        XCTAssertFalse(VoiceController.dropsPlayback(slot: 2, session: 99, slotsShareAudio: false, sessionBySlot: sessions))
+        XCTAssertTrue(VoiceController.dropsPlayback(slot: 2, session: 10, slotsShareAudio: false, sessionBySlot: sessions),
+                      "slot 1's own voice heard on slot 2")
+        XCTAssertTrue(VoiceController.dropsPlayback(slot: 1, session: 20, slotsShareAudio: false, sessionBySlot: sessions),
+                      "slot 2's own voice heard on slot 1")
+        XCTAssertFalse(VoiceController.dropsPlayback(slot: 1, session: 20, slotsShareAudio: false, sessionBySlot: [1: 10]))
+    }
+
     /// Voice starts at launch only when OmniTAK was opened. A background
     /// launch (iOS restoring the Talk channel after the app was closed, a
     /// location or Bluetooth event) keeps voice off, and the restored Talk

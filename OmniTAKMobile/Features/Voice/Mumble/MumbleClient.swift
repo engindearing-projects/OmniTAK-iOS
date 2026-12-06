@@ -32,6 +32,12 @@ protocol MumbleClientDelegate: AnyObject {
     func mumble(_ client: MumbleClient, voice opus: Data, from session: UInt32, terminator: Bool)
     /// The server did not allow us into `channelName`; we stay where we were.
     func mumble(_ client: MumbleClient, joinRefused channelName: String)
+    /// Server-side channel links changed (on main).
+    func mumble(_ client: MumbleClient, linksChanged links: ChannelLinkGraph)
+}
+
+extension MumbleClientDelegate {
+    func mumble(_ client: MumbleClient, linksChanged links: ChannelLinkGraph) {}
 }
 
 final class MumbleClient {
@@ -71,6 +77,7 @@ final class MumbleClient {
     private(set) var channels: [UInt32: String] = [:]
     private(set) var users: [UInt32: (name: String, channel: UInt32)] = [:]
     private(set) var currentChannel: UInt32?
+    private var links = ChannelLinkGraph()
     /// The channel this slot should be in (nil = stay where the server puts
     /// us). Persistent for the client's life: re-applied after every reconnect,
     /// updated by `join(channelId:)` and by admin moves.
@@ -192,6 +199,8 @@ final class MumbleClient {
         conn?.cancel(); conn = nil
         mySession = nil
         channels.removeAll(); users.removeAll(); currentChannel = nil
+        // A new session gets the full link set again on sync.
+        if !links.adjacency.isEmpty { links = ChannelLinkGraph(); publishLinks() }
         suppressed = false; userSuppressed.removeAll()
     }
 
@@ -383,10 +392,19 @@ final class MumbleClient {
             guard let id = f.uint32(1) else { return }
             if let name = f.string(3) { channels[id] = name }
             else if channels[id] == nil { channels[id] = id == 0 ? "Root" : "Channel \(id)" }
+            // ChannelState: links 4 (full list), links_add 6, links_remove 7.
+            if links.apply(channel: id, links: f.uint32s(4), linksAdd: f.uint32s(6), linksRemove: f.uint32s(7)) {
+                print("[Mumble VS\(slot)] channel links changed: \(id) ↔ \((links.adjacency[id] ?? []).sorted())")
+                publishLinks()
+            }
             autoJoin()
             publishChannels()
         case .channelRemove:
-            if let id = f.uint32(1) { channels[id] = nil; publishChannels() }
+            if let id = f.uint32(1) {
+                channels[id] = nil
+                if links.remove(channel: id) { publishLinks() }
+                publishChannels()
+            }
         case .userState:
             guard let s = f.uint32(1) else { return }
             var u = users[s] ?? (name: "", channel: 0)
@@ -467,6 +485,11 @@ final class MumbleClient {
         print("[Mumble VS\(slot)] auto-join → '\(desiredChannelName ?? "")' (\(id))")
         join(channelId: id)
         joinPending = true
+    }
+
+    private func publishLinks() {
+        let l = links
+        DispatchQueue.main.async { self.delegate?.mumble(self, linksChanged: l) }
     }
 
     private func publishChannels() {
