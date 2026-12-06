@@ -306,6 +306,8 @@
 "tools.bloodhound.subtitle" = "Blue Force Tracking";
 "tools.meshtastic.title" = "Meshtastic";
 "tools.meshtastic.subtitle" = "Meshtastic mesh networking";
+"tools.voice.title" = "X Voice";
+"tools.voice.subtitle" = "Push-to-talk voice channels";
 "tools.echelon.title" = "Hierarchy";
 "tools.echelon.subtitle" = "Unit hierarchy / echelon";
 "tools.uas.title" = "UAS Connect";

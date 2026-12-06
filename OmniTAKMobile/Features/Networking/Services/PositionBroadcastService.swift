@@ -16,6 +16,14 @@ import UIKit
 class PositionBroadcastService: ObservableObject {
     static let shared = PositionBroadcastService()
 
+    /// Extra detail elements a plugin asks to carry on the self position
+    /// report (X Voice's `<__xv>` presence), by element name. Main thread.
+    private(set) var additionalSelfDetails: [String: String] = [:]
+
+    func setAdditionalSelfDetail(name: String, xml: String?) {
+        if let xml = xml, !xml.isEmpty { additionalSelfDetails[name] = xml } else { additionalSelfDetails[name] = nil }
+    }
+
     /// The CoT type of the operator's own position report (friendly ground unit combat). An Emergency
     /// alert links back to the position report by this type and by `userUID`, so the report and the
     /// alert's link have to name the same one.
@@ -389,7 +397,8 @@ class PositionBroadcastService: ObservableObject {
                 <uid Droid="\(userCallsign.xmlEscaped)"/>
                 <usericon iconsetpath="COT_MAPPING_2525B/a-f/a-f-G-U-C"/>
                 <color argb="\(colorARGB)"/>
-        """
+        """ + additionalSelfDetails.keys.sorted().compactMap { additionalSelfDetails[$0] }
+            .map { "\n        " + $0 }.joined()
 
         // CoT type: a-f-G-U-C (friendly ground unit combat)
         return CoTXMLBuilder.buildEvent(

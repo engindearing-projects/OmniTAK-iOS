@@ -12,6 +12,11 @@
 import XCTest
 import AVFoundation
 import CoreBluetooth
+import Combine
+import Network
+import SwiftUI
+import PushToTalk
+import CoreLocation
 @testable import OmniTAK
 
 final class VoicePluginTests: XCTestCase {
@@ -354,6 +359,339 @@ final class VoicePluginTests: XCTestCase {
 
     // MARK: TX timeout tones
 
+    /// Only AINA's key reports press and release, so only AINA can hold to
+    /// cancel. The Inrico BT02 key is a single pulse: the panel must not tell
+    /// its user to hold it.
+    func testEmergencyCancelHintOffersHoldOnlyForAina() {
+        XCTAssertTrue(VoiceController.emergencyCancelHint(for: .ainaV2).contains("hold"))
+        XCTAssertFalse(VoiceController.emergencyCancelHint(for: .bt02).contains("hold"))
+        XCTAssertFalse(VoiceController.emergencyCancelHint(for: .pryme).contains("hold"))
+        XCTAssertFalse(VoiceController.emergencyCancelHint(for: nil).contains("hold"))
+    }
+
+    /// The settings screen has one row per PTT button: the channel name once,
+    /// with the connection state under it, and a status colour.
+    func testChannelRowShowsTheChannelOnceWithItsState() {
+        var s = VoiceController.SlotStatus()
+        s.channels = [.init(id: 7, name: "Ops")]
+        s.currentChannelId = 7
+        s.state = .connected
+        s.statusLine = "Connected · Ops · listen only"
+        s.suppressed = true
+        let r = VoiceChannelRow(slot: 1, status: s, slot2Enabled: false)
+        XCTAssertEqual(r.label, "PTT 1")
+        XCTAssertEqual(r.title, "Ops")
+        XCTAssertEqual(r.detail, "Connected · listen only")
+        XCTAssertEqual(r.tone, .warning)
+
+        s.suppressed = false
+        s.statusLine = "Connected · Ops"
+        XCTAssertEqual(VoiceChannelRow(slot: 1, status: s, slot2Enabled: true).detail, "Connected")
+        XCTAssertEqual(VoiceChannelRow(slot: 1, status: s, slot2Enabled: true).tone, .ok)
+
+        s.state = .reconnecting
+        s.statusLine = "Reconnecting in 5s"
+        XCTAssertEqual(VoiceChannelRow(slot: 1, status: s, slot2Enabled: true).tone, .working)
+
+        var failed = VoiceController.SlotStatus()
+        failed.state = .noServer
+        failed.statusLine = "No active TAK server"
+        let f = VoiceChannelRow(slot: 1, status: failed, slot2Enabled: true)
+        XCTAssertEqual(f.title, "No channel")
+        XCTAssertEqual(f.detail, "No active TAK server")
+        XCTAssertEqual(f.tone, .problem)
+    }
+
+    /// PTT 2 with no second channel says how to turn it on, whatever slot 2's
+    /// leftover status is.
+    func testChannelRowForAnUnusedPTT2SaysHowToPickOne() {
+        var s = VoiceController.SlotStatus()
+        s.statusLine = "Waiting for PTT 1"
+        let r = VoiceChannelRow(slot: 2, status: s, slot2Enabled: false)
+        XCTAssertEqual(r.label, "PTT 2")
+        XCTAssertEqual(r.title, "Off")
+        XCTAssertEqual(r.detail, "Tap to pick a second channel")
+        XCTAssertEqual(r.tone, .off)
+    }
+
+    /// Renders the on-screen PTT buttons with short, long and linked channel
+    /// names to an image, for a visual check (path printed in the log).
+    @MainActor
+    func testPTTButtonFacesRender() throws {
+        let faces = HStack(spacing: 12) {
+            PTTButtonFace(slot: 1, channel: "Lobby", ready: true, transmitting: false, listenOnly: false)
+            PTTButtonFace(slot: 2, channel: "Texas TAK Team", ready: true, transmitting: false, listenOnly: false, linked: true)
+            PTTButtonFace(slot: 1, channel: "Search and Rescue Command Net", ready: true, transmitting: false, listenOnly: false)
+            PTTButtonFace(slot: 2, channel: "Ops", ready: true, transmitting: true, listenOnly: false)
+            PTTButtonFace(slot: 1, channel: nil, ready: false, transmitting: false, listenOnly: false)
+        }
+        .padding(12)
+        .background(Color(white: 0.35))
+        let r = ImageRenderer(content: faces)
+        r.scale = 3
+        let png = try XCTUnwrap(r.uiImage?.pngData())
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ptt-button-faces.png")
+        try png.write(to: url)
+        print("PTT_FACES_PNG=\(url.path)")
+    }
+
+    // MARK: Where X Voice shows up (Add Shortcut, tools grid, map long-press)
+
+    /// X Voice opens a panel and does nothing to the map, so the Add Shortcut
+    /// palette lists it under "More Tools", not "Map Tools".
+    func testXVoiceIsAMoreToolsShortcutNotAMapTool() {
+        XCTAssertFalse(BarItem.mapCommands.contains { $0.id == "cmd.voice" })
+        XCTAssertTrue(BarItem.toolShortcuts.contains { $0.id == "cmd.voice" })
+        XCTAssertNotNil(BarItem.item(for: "cmd.voice"),
+                        "a saved toolbar that has X Voice still finds it")
+    }
+
+    /// The full tools grid has an X Voice tile that follows the plugin's
+    /// Settings → Plugins toggle, like every other tile: enabled while the
+    /// plugin is on, greyed out (or hidden by "Show disabled tools") while off.
+    func testTheToolsGridHasAnXVoiceTileThatFollowsThePluginToggle() throws {
+        let settings = PluginSettingsManager.shared
+        let pluginId = "com.atakmap.android.xv.plugin"
+        let was = settings.isRegisteredPluginEnabled(pluginId)
+        defer { settings.setRegisteredPlugin(pluginId, enabled: was) }
+
+        let tile = try XCTUnwrap(ATAKTool.allTools.first { $0.id == "voice" })
+        XCTAssertEqual(tile.iconName, "asset:XVoiceSpeakerMic")
+
+        XCTAssertEqual(tile.enabledID, pluginId, "the tile follows the X Voice plugin's toggle")
+        settings.setRegisteredPlugin(pluginId, enabled: true)
+        XCTAssertTrue(settings.isToolEnabled(tile.enabledID))
+        settings.setRegisteredPlugin(pluginId, enabled: false)
+        XCTAssertFalse(settings.isToolEnabled(tile.enabledID))
+    }
+
+    /// The map long-press menu offers X Voice only while the plugin is on,
+    /// and choosing it opens the voice panel.
+    func testTheLongPressMenuOffersXVoiceOnlyWhileItIsOn() throws {
+        let settings = PluginSettingsManager.shared
+        let host = AppPluginHost.shared
+        let testOwner = "test.xvoice.radial"
+        // Register the plugin's item the way VoicePlugin.activate does, under
+        // a test owner so the real plugin's hooks are left alone.
+        host.currentlyActivating = testOwner
+        host.registerRadialAction(VoicePlugin.radialItem) { _ in
+            NotificationCenter.default.post(name: .openVoicePanel, object: nil)
+        }
+        host.currentlyActivating = nil
+        defer { host.removeHooks(for: testOwner) }
+
+        // The entry is gated by its owning plugin's Settings → Plugins toggle.
+        let owner = try XCTUnwrap(VoicePlugin.radialItem.action.pluginToolID)
+        let was = settings.isRegisteredPluginEnabled(owner)
+        defer {
+            settings.setRegisteredPlugin(owner, enabled: was)
+            if owner == testOwner { UserDefaults.standard.removeObject(forKey: "plugin_enabled_" + testOwner) }
+        }
+        let menu = RadialMenuConfiguration(items: [VoicePlugin.radialItem])
+
+        settings.setRegisteredPlugin(owner, enabled: true)
+        XCTAssertEqual(menu.filteringDisabledPlugins().items.count, 1, "offered while on")
+        settings.setRegisteredPlugin(owner, enabled: false)
+        XCTAssertEqual(menu.filteringDisabledPlugins().items.count, 0, "not offered while off")
+
+        let opened = expectation(forNotification: .openVoicePanel, object: nil)
+        XCTAssertTrue(host.fireRadialAction(identifier: VoicePlugin.radialItem.action.identifier,
+                                            at: CLLocationCoordinate2D(latitude: 0, longitude: 0)))
+        wait(for: [opened], timeout: 1)
+    }
+
+    // MARK: XV presence (<__xv> on the self position report)
+
+    /// The same shape Android's XvCotPublisher sends and XvCotListener reads:
+    /// ver, uid, caps, server, mumbleSession, callsign, and <channels><ch/>.
+    func testPresenceDetailMatchesAndroidXVoice() {
+        let xml = VoiceController.presenceDetail(
+            version: "ios-0.2.0", uid: "ANDROID-abc", server: "tak.example.org", session: 178,
+            callsign: "ALPHA-1 <&>",
+            channels: [.init(id: 0, name: "Lobby"), .init(id: 30, name: "Texas \"TAK\" Team")])
+        XCTAssertEqual(xml,
+            "<__xv ver=\"ios-0.2.0\" uid=\"ANDROID-abc\" caps=\"\" server=\"tak.example.org\" mumbleSession=\"178\" callsign=\"ALPHA-1 &lt;&amp;&gt;\">"
+            + "<channels><ch name=\"Lobby\" id=\"0\"/><ch name=\"Texas &quot;TAK&quot; Team\" id=\"30\"/></channels></__xv>")
+        XCTAssertFalse(xml.contains("direct-call"), "iOS can't take XV private calls, so it must not offer them")
+        XCTAssertEqual(VoiceController.presenceDetail(version: "v", uid: "u", server: nil, session: nil,
+                                                      callsign: "", channels: []),
+                       "<__xv ver=\"v\" uid=\"u\" caps=\"\"/>")
+    }
+
+    func testThePositionReportCarriesAPluginDetailOnlyWhileSet() {
+        let svc = PositionBroadcastService.shared
+        defer { svc.setAdditionalSelfDetail(name: "__xv", xml: nil) }
+        let loc = CLLocation(latitude: 30, longitude: -97)
+        svc.setAdditionalSelfDetail(name: "__xv", xml: "<__xv ver=\"t\" uid=\"u\" caps=\"\" mumbleSession=\"5\"/>")
+        XCTAssertTrue(svc.generateSelfSACoT(location: loc).contains("<__xv ver=\"t\" uid=\"u\" caps=\"\" mumbleSession=\"5\"/>"))
+        svc.setAdditionalSelfDetail(name: "__xv", xml: nil)
+        XCTAssertFalse(svc.generateSelfSACoT(location: loc).contains("__xv"))
+    }
+
+    func testVoiceOffCarriesNoPresence() {
+        let bridge = FakeVoiceBridge()
+        let controller = VoiceController(bridge: bridge)
+        controller.start()   // no server: never connects
+        controller.stop()
+        XCTAssertTrue(bridge.presence.allSatisfy { $0 == nil }, "no __xv without a live voice session")
+    }
+
+    // MARK: Channel swap (TAK-XVoice ChannelSwap)
+
+    func testSwapStartsOnlyWithTwoLiveChannelsAndNobodyTalking() {
+        func decide(c1: Bool = true, ch1: UInt32? = 1, e2: Bool = true, c2: Bool = true,
+                    ch2: UInt32? = 2, tx: Bool = false, inFlight: Bool = false) -> VoiceController.SwapRefusal? {
+            switch VoiceController.decideSwap(slot1Connected: c1, ch1: ch1, slot2Enabled: e2, slot2Connected: c2,
+                                              ch2: ch2, transmitting: tx, swapInFlight: inFlight) {
+            case .success(let plan):
+                XCTAssertEqual(plan, VoiceController.SwapPlan(ch1From: ch1!, ch2From: ch2!))
+                return nil
+            case .failure(let e): return e.reason
+            }
+        }
+        XCTAssertNil(decide())
+        XCTAssertEqual(decide(inFlight: true), .swapInProgress)
+        XCTAssertEqual(decide(tx: true), .transmitting)
+        XCTAssertEqual(decide(c1: false), .notConnected)
+        XCTAssertEqual(decide(e2: false), .noChannel2)
+        XCTAssertEqual(decide(c2: false), .channel2NotJoined)
+        XCTAssertEqual(decide(ch2: nil), .channel2NotJoined)
+        XCTAssertEqual(decide(ch2: 1), .sameChannel)
+    }
+
+    /// Only a full swap counts before the deadline; after it, a half swap
+    /// is rolled back rather than leaving both sessions in one channel.
+    func testSwapResolvesOrRollsBackAHalfSwap() {
+        let plan = VoiceController.SwapPlan(ch1From: 1, ch2From: 2)
+        typealias R = VoiceController.SwapResolution
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 2, observed2: 1, timedOut: false), R.done)
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 2, observed2: 2, timedOut: false), R.wait)
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 2, observed2: 2, timedOut: true),
+                       R.rollBack(slot: 1, to: 1))
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 1, observed2: 1, timedOut: true),
+                       R.rollBack(slot: 2, to: 2))
+        XCTAssertEqual(VoiceController.resolveSwap(plan, observed1: 1, observed2: 2, timedOut: true), R.nothingMoved)
+    }
+
+    func testSwapIsRefusedWithAReasonWhenVoiceIsOff() {
+        let controller = VoiceController(bridge: nil)
+        XCTAssertFalse(controller.canSwapChannels)
+        controller.swapChannels()
+        XCTAssertEqual(controller.notice, VoiceController.SwapRefusal.notConnected.message)
+        XCTAssertFalse(controller.swapInFlight)
+    }
+
+    // MARK: Server-side channel links and admin moves (TAK-XVoice PR 151)
+
+    func testLinkGraphFollowsFullListsDeltasAndRemovals() {
+        var g = ChannelLinkGraph()
+        XCTAssertTrue(g.apply(channel: 1, links: [2], linksAdd: [], linksRemove: []))
+        XCTAssertTrue(g.shareAudio(1, 2))
+        XCTAssertTrue(g.shareAudio(2, 1), "links are symmetric")
+        XCTAssertFalse(g.apply(channel: 1, links: [], linksAdd: [], linksRemove: []),
+                       "a ChannelState without link fields (a rename) leaves links alone")
+        g.apply(channel: 2, links: [], linksAdd: [3], linksRemove: [])
+        XCTAssertTrue(g.shareAudio(1, 3), "links carry audio transitively, as Murmur does")
+        g.apply(channel: 1, links: [4], linksAdd: [], linksRemove: [])
+        XCTAssertFalse(g.shareAudio(1, 2), "a full list replaces the channel's links")
+        XCTAssertTrue(g.shareAudio(1, 4))
+        g.apply(channel: 2, links: [], linksAdd: [], linksRemove: [3])
+        XCTAssertFalse(g.shareAudio(2, 3))
+        XCTAssertTrue(g.remove(channel: 4))
+        XCTAssertFalse(g.shareAudio(1, 4))
+        XCTAssertTrue(g.shareAudio(5, 5), "the same channel always shares audio")
+        XCTAssertFalse(g.shareAudio(nil, 5), "a slot in no channel shares nothing")
+    }
+
+    func testRepeatedLinkFieldsParseUnpackedAndPacked() {
+        // ChannelState: channel_id 1 = 7, links 4 = [2, 300] unpacked, links_add 6 = [5, 6] packed.
+        let msg = Data([0x08, 7, 0x20, 2, 0x20, 0xAC, 0x02, 0x32, 2, 5, 6])
+        let f = MumbleProtoFields(msg)
+        XCTAssertEqual(f?.uint32(1), 7)
+        XCTAssertEqual(f?.uint32s(4), [2, 300])
+        XCTAssertEqual(f?.uint32s(6), [5, 6])
+        XCTAssertEqual(f?.uint32s(7), [])
+    }
+
+    /// Linked or shared channels: slot 2's copy of each talker isn't played.
+    /// Our own voice coming back on our other session is never played (the
+    /// "heard myself" full-duplex echo with linked channels).
+    func testPlaybackDropsSharedCopiesAndOurOwnOtherSession() {
+        let sessions: [Int: UInt32] = [1: 10, 2: 20]
+        XCTAssertTrue(VoiceController.dropsPlayback(slot: 2, session: 99, slotsShareAudio: true, sessionBySlot: sessions))
+        XCTAssertFalse(VoiceController.dropsPlayback(slot: 1, session: 99, slotsShareAudio: true, sessionBySlot: sessions))
+        XCTAssertFalse(VoiceController.dropsPlayback(slot: 2, session: 99, slotsShareAudio: false, sessionBySlot: sessions))
+        XCTAssertTrue(VoiceController.dropsPlayback(slot: 2, session: 10, slotsShareAudio: false, sessionBySlot: sessions),
+                      "slot 1's own voice heard on slot 2")
+        XCTAssertTrue(VoiceController.dropsPlayback(slot: 1, session: 20, slotsShareAudio: false, sessionBySlot: sessions),
+                      "slot 2's own voice heard on slot 1")
+        XCTAssertFalse(VoiceController.dropsPlayback(slot: 1, session: 20, slotsShareAudio: false, sessionBySlot: [1: 10]))
+    }
+
+    /// Voice starts at launch only when OmniTAK was opened. A background
+    /// launch (iOS restoring the Talk channel after the app was closed, a
+    /// location or Bluetooth event) keeps voice off, and the restored Talk
+    /// channel is left.
+    func testVoiceAndTheRestoredTalkChannelWaitForOmniTAKToBeOpened() {
+        XCTAssertTrue(VoiceController.startsVoiceAtLaunch(appState: .active))
+        XCTAssertTrue(VoiceController.startsVoiceAtLaunch(appState: .inactive),
+                      "a normal launch is still inactive while it finishes launching")
+        XCTAssertFalse(VoiceController.startsVoiceAtLaunch(appState: .background))
+        XCTAssertTrue(NativePTTManager.keepsRestoredChannel(appState: .inactive))
+        XCTAssertFalse(NativePTTManager.keepsRestoredChannel(appState: .background))
+    }
+
+    func testABackgroundLaunchStartsVoiceOnlyOnceOmniTAKIsOpened() {
+        let bridge = FakeVoiceBridge()   // the controller holds it weakly
+        let controller = VoiceController(bridge: bridge)
+        controller.startWhenInForeground(appState: .background)
+        XCTAssertTrue(controller.startWhenActive)
+        XCTAssertEqual(controller.slots[0].state, .off, "nothing starts in the background")
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(controller.startWhenActive)
+        XCTAssertEqual(controller.slots[0].state, .noServer, "opening OmniTAK starts voice")
+        withExtendedLifetime(bridge) {}
+    }
+
+    func testQuittingOmniTAKCancelsAVoiceStartThatWasWaiting() {
+        let controller = VoiceController(bridge: FakeVoiceBridge())
+        controller.startWhenInForeground(appState: .background)
+        NotificationCenter.default.post(name: UIApplication.willTerminateNotification, object: nil)
+        XCTAssertFalse(controller.startWhenActive)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(controller.slots[0].state, .off)
+    }
+
+    /// The panel's emergency row follows the host beacon, so an alert
+    /// cancelled on the Emergency screen no longer shows as active.
+    func testControllerFollowsTheHostEmergencyState() {
+        let bridge = FakeVoiceBridge()
+        let controller = VoiceController(bridge: bridge)
+        XCTAssertFalse(controller.emergencyActive)
+        bridge.emergency.send(true)
+        XCTAssertTrue(controller.emergencyActive)
+        bridge.emergency.send(false)
+        XCTAssertFalse(controller.emergencyActive)
+        XCTAssertNil(controller.notice, "no leftover emergency text")
+    }
+
+    /// A failed join of the system Talk channel tells the operator why
+    /// instead of leaving PTT silently broken.
+    func testJoinFailureNoticeNamesAnotherAppHoldingTheTalkChannel() {
+        // The error a device logged: "PTT join request failed because Error
+        // Domain=com.apple.pushtotalk.channel Code=2".
+        let logged = NSError(domain: "com.apple.pushtotalk.channel", code: 2)
+        XCTAssertEqual(PTChannelError.Code.channelLimitReached.rawValue, 2)
+        XCTAssertTrue(NativePTTManager.joinFailureNotice(for: logged).contains("Another push-to-talk app"))
+        XCTAssertTrue(NativePTTManager.joinFailureNotice(for: PTChannelError(.channelLimitReached))
+            .contains("Another push-to-talk app"))
+
+        let other = NativePTTManager.joinFailureNotice(for: PTChannelError(.unknown))
+        XCTAssertFalse(other.contains("Another push-to-talk app"))
+        XCTAssertTrue(other.contains("try again"))
+    }
+
     func testTimeoutTones() {
         XCTAssertEqual(VoiceTones.durationMs(VoiceTones.timeoutWarning()), 190)
         XCTAssertEqual(VoiceTones.durationMs(VoiceTones.timeoutCutoff()), 1200)
@@ -385,4 +723,19 @@ final class VoicePluginTests: XCTestCase {
         VoiceAudioEngine.applyGain(&y, 1)
         XCTAssertEqual(y[0], 0.3)
     }
+}
+
+/// A host that only reports emergency state; the transport is never used.
+private final class FakeVoiceBridge: VoiceHostBridge {
+    let emergency = CurrentValueSubject<Bool, Never>(false)
+    func makeServerTLSConnection(host: String, port: UInt16) -> NWConnection? { nil }
+    func activeServerHost() -> String? { nil }
+    func selfCallsign() -> String { "TEST" }
+    func selfUid() -> String { "test-uid" }
+    func setEmergency(active: Bool, reason: String) { emergency.send(active) }
+    func isEmergencyActive() -> Bool { emergency.value }
+    func emergencyActiveUpdates() -> AnyPublisher<Bool, Never> { emergency.eraseToAnyPublisher() }
+    func emergencyScreen() -> AnyView { AnyView(EmptyView()) }
+    var presence: [String?] = []
+    func setSelfPresenceDetail(_ xml: String?) { presence.append(xml) }
 }
