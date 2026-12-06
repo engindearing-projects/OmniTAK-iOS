@@ -663,6 +663,7 @@ final class VoiceController: ObservableObject {
         var st = SlotStatus()
         st.statusLine = why
         slots[1] = st
+        publishPresence()
     }
 
     func stop() {
@@ -683,6 +684,7 @@ final class VoiceController: ObservableObject {
         speakerLastHeard.removeAll(); activeSpeakers = []
         slots = [SlotStatus(), SlotStatus()]
         setSlot(1, .off, "Voice off")
+        publishPresence()
     }
 
     func reconnect() { stop(); start() }
@@ -890,6 +892,7 @@ final class VoiceController: ObservableObject {
         refreshStatusLine(1); refreshStatusLine(2)
         nativePTT.updateDescriptor(name: systemChannelName())
         checkSameChannel()
+        publishPresence()
     }
 
     private func restoreSwapSavedChannels() {
@@ -908,6 +911,58 @@ final class VoiceController: ObservableObject {
         swapInFlight = false; swapPlan = nil; swapRollingBack = nil
         restoreSwapSavedChannels()
         swapSavedChannels = [:]
+    }
+
+    // MARK: - XV presence (TAK-XVoice <__xv>)
+    //
+    // Android X Voice marks a Mumble user as an XV device only when that
+    // user's TAK position report carries `<__xv mumbleSession="N">` with the
+    // user's Mumble session id (XvCotPublisher / XvCotListener). Without it
+    // OmniTAK users show as "(non-XV)": dimmed, no find-on-map, no move
+    // actions. So while voice is connected the self position report carries
+    // the same detail. Android binds it to the report's own uid and ignores
+    // the inner uid attribute.
+
+    /// Advertised capabilities. Empty: no "direct-call" (XV private calls
+    /// aren't supported on iOS yet), so Android won't offer them.
+    static let presenceCapabilities: [String] = []
+    static let presenceVersion = "ios-0.2.0"
+
+    static func presenceDetail(version: String, uid: String, server: String?, session: UInt32?,
+                               callsign: String, channels: [Channel]) -> String {
+        var attrs = "ver=\"\(version.xmlEscaped)\" uid=\"\(uid.xmlEscaped)\" caps=\"\(presenceCapabilities.joined(separator: ",").xmlEscaped)\""
+        if let server = server, !server.isEmpty { attrs += " server=\"\(server.xmlEscaped)\"" }
+        if let session = session { attrs += " mumbleSession=\"\(session)\"" }
+        if !callsign.isEmpty { attrs += " callsign=\"\(callsign.xmlEscaped)\"" }
+        guard !channels.isEmpty else { return "<__xv \(attrs)/>" }
+        let chans = channels.map { "<ch name=\"\($0.name.xmlEscaped)\" id=\"\($0.id)\"/>" }.joined()
+        return "<__xv \(attrs)><channels>\(chans)</channels></__xv>"
+    }
+
+    private var lastPublishedPresence: String?
+
+    /// Carry (or stop carrying) `<__xv>` on the self position report: slot
+    /// 1's session (as Android publishes its primary session) and the
+    /// channels both slots are in.
+    private func publishPresence() {
+        var xml: String?
+        if started, slots[0].state == .connected, let bridge = bridge, let session = sessionBySlot[1] {
+            var chans: [Channel] = []
+            for slot in [1, 2] {
+                let st = slots[slot - 1]
+                if slot == 2 && (clients[2] == nil || st.state != .connected) { continue }
+                if let id = st.currentChannelId, !chans.contains(where: { $0.id == id }) {
+                    chans.append(Channel(id: id, name: st.currentChannelName))
+                }
+            }
+            xml = Self.presenceDetail(version: Self.presenceVersion, uid: bridge.selfUid(),
+                                      server: bridge.activeServerHost(), session: session,
+                                      callsign: bridge.selfCallsign(), channels: chans)
+        }
+        guard xml != lastPublishedPresence else { return }
+        lastPublishedPresence = xml
+        bridge?.setSelfPresenceDetail(xml)
+        print(xml == nil ? "[Voice] XV presence: off" : "[Voice] XV presence: \(xml!)")
     }
 
     // MARK: - Status helpers
@@ -1437,6 +1492,7 @@ extension VoiceController: MumbleClientDelegate {
             if slot == 1 { nativePTT.setServiceStatus(.unavailable) }
             if slot == 1 { parkSlot2(isSlot2Enabled ? "Waiting for PTT 1" : "Off") }
         }
+        publishPresence()
     }
 
     func mumble(_ client: MumbleClient, channelsChanged ch: [UInt32: String], current: UInt32?,
@@ -1482,6 +1538,7 @@ extension VoiceController: MumbleClientDelegate {
         nativePTT.updateDescriptor(name: systemChannelName())
         if slot == 1 { maybeStartSlot2() }
         checkSameChannel()
+        publishPresence()
         // If the slot that owns the mic just became listen-only, stop.
         if suppressed, burstSlot == slot { endTX() }
         // Moved (by an admin, or a removed channel) while transmitting on it.
