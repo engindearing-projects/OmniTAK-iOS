@@ -223,8 +223,13 @@ struct VoicePluginSettingsView: View {
 
     private func channelRow(_ r: VoiceChannelRow) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Circle().fill(r.tone.color).frame(width: 9, height: 9)
-                .accessibilityHidden(true)
+            if r.linked {
+                Image(systemName: "link").font(.caption.bold()).foregroundColor(.blue)
+                    .frame(width: 9).accessibilityHidden(true)
+            } else {
+                Circle().fill(r.tone.color).frame(width: 9, height: 9)
+                    .accessibilityHidden(true)
+            }
             Text(r.label)
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
@@ -257,6 +262,8 @@ struct VoiceChannelRow: Equatable {
     let title: String
     let detail: String
     let tone: Tone
+    /// PTT 2's channel is linked to PTT 1's on the server.
+    var linked: Bool { detail.hasPrefix("Linked") }
 
     init(slot: Int, status: VoiceController.SlotStatus, slot2Enabled: Bool) {
         label = "PTT \(slot)"
@@ -278,7 +285,7 @@ struct VoiceChannelRow: Equatable {
         case .off: tone = .off
         case .connecting, .reconnecting: tone = .working
         case .connected:
-            tone = status.suppressed || line.hasPrefix("Same channel") ? .warning : .ok
+            tone = status.suppressed || line.hasPrefix("Same channel") || line.hasPrefix("Linked") ? .warning : .ok
         case .noServer, .noCertificate, .failed: tone = .problem
         }
     }

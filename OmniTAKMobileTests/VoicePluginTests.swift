@@ -413,6 +413,27 @@ final class VoicePluginTests: XCTestCase {
         XCTAssertEqual(r.tone, .off)
     }
 
+    /// Renders the on-screen PTT buttons with short, long and linked channel
+    /// names to an image, for a visual check (path printed in the log).
+    @MainActor
+    func testPTTButtonFacesRender() throws {
+        let faces = HStack(spacing: 12) {
+            PTTButtonFace(slot: 1, channel: "Lobby", ready: true, transmitting: false, listenOnly: false)
+            PTTButtonFace(slot: 2, channel: "Texas TAK Team", ready: true, transmitting: false, listenOnly: false, linked: true)
+            PTTButtonFace(slot: 1, channel: "Search and Rescue Command Net", ready: true, transmitting: false, listenOnly: false)
+            PTTButtonFace(slot: 2, channel: "Ops", ready: true, transmitting: true, listenOnly: false)
+            PTTButtonFace(slot: 1, channel: nil, ready: false, transmitting: false, listenOnly: false)
+        }
+        .padding(12)
+        .background(Color(white: 0.35))
+        let r = ImageRenderer(content: faces)
+        r.scale = 3
+        let png = try XCTUnwrap(r.uiImage?.pngData())
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ptt-button-faces.png")
+        try png.write(to: url)
+        print("PTT_FACES_PNG=\(url.path)")
+    }
+
     // MARK: Server-side channel links and admin moves (TAK-XVoice PR 151)
 
     func testLinkGraphFollowsFullListsDeltasAndRemovals() {
