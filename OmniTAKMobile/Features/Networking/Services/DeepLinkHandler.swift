@@ -116,7 +116,7 @@ struct ConnectDeepLink {
 // MARK: - Enrollment Deep Link
 //
 // The standard ATAK enrollment deep link / QR:
-//   tak://com.atakmap.app/enroll?host=<host>[:port]&username=<u>&token=<t>
+//   tak://com.atakmap.app/enroll?host=<host>[:port]&username=<u>&token=<t>[&callsign=<c>]
 // The host is frequently URL-encoded, e.g. host=argustak.com%3A8089 (the
 // %3A is a ':' separating host:port). URLComponents percent-decodes query
 // values for us, so we split any embedded ":port" off the host here and
@@ -124,6 +124,10 @@ struct ConnectDeepLink {
 // the CSR-enrollment credential — TAK servers (and ATAK itself) Basic-auth
 // the signClient call with username + this token, so downstream it is used
 // as the password to the standard CSREnrollmentService flow.
+//
+// The optional `callsign` names the operator. Once the enrollment has
+// succeeded it becomes the operator's callsign (DeepLinkHandler.processEnrollment);
+// a link without it changes nothing. Android reads the same parameter.
 
 struct EnrollmentDeepLink {
     let host: String          // bare hostname (any embedded :port stripped)
@@ -132,6 +136,7 @@ struct EnrollmentDeepLink {
     let port: Int?            // streaming port — from host:port or &port=
     let enrollmentPort: Int?  // CSR enrollment port — from &enrollmentport=
     var apiPort: Int? = nil   // Marti/Mission REST port — from &apiport= (#126)
+    var callsign: String? = nil  // the operator's callsign, from &callsign=, already through sanitizeCallsign
 
     /// `apiPort` as the port a server record stores: nil when the link gave none, or a
     /// number that is not a port (`apiport=70000`; `UInt16(70000)` would trap).
@@ -168,6 +173,7 @@ struct EnrollmentDeepLink {
         let port = params["port"].flatMap { Int($0) } ?? embeddedPort
         let enrollmentPort = (params["enrollmentport"] ?? params["enrollport"]).flatMap { Int($0) }
         let apiPort = (params["apiport"] ?? params["martiport"] ?? params["secureapiport"]).flatMap { Int($0) }
+        let callsign = sanitizeCallsign(androidQueryValue("callsign", in: components))
 
         return EnrollmentDeepLink(
             host: bareHost,
@@ -175,8 +181,40 @@ struct EnrollmentDeepLink {
             token: token,
             port: port,
             enrollmentPort: enrollmentPort,
-            apiPort: apiPort
+            apiPort: apiPort,
+            callsign: callsign
         )
+    }
+
+    /// The longest callsign a link may set, in characters.
+    static let maxCallsignLength = 40
+
+    /// The callsign a link may set, cleaned the way Android cleans it so one QR gives one name on
+    /// both platforms: control characters (U+0000...U+001F and U+007F...U+009F, the set Kotlin's
+    /// `Char.isISOControl()` names) are dropped, outer whitespace is trimmed, at most
+    /// `maxCallsignLength` characters are kept, and the cut is trimmed again. nil when the link
+    /// gave none or nothing is left.
+    static func sanitizeCallsign(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        let printable = String(String.UnicodeScalarView(raw.unicodeScalars.filter { !isISOControl($0) }))
+        let trimmed = printable.trimmingCharacters(in: .whitespacesAndNewlines)
+        let capped = String(trimmed.prefix(maxCallsignLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return capped.isEmpty ? nil : capped
+    }
+
+    private static func isISOControl(_ scalar: Unicode.Scalar) -> Bool {
+        (0x00...0x1F).contains(scalar.value) || (0x7F...0x9F).contains(scalar.value)
+    }
+
+    /// The first query parameter called `name`, read the way Android's `Uri.getQueryParameter`
+    /// reads it: `+` is a space, then percent escapes are decoded. `URLComponents.queryItems`
+    /// leaves a `+` alone, so reading the value from there would give one QR two callsigns. A value
+    /// that cannot be decoded (bytes that are not UTF-8, a stray `%`) is nil here, where Android
+    /// keeps it with replacement characters in it.
+    private static func androidQueryValue(_ name: String, in components: URLComponents) -> String? {
+        guard let item = components.percentEncodedQueryItems?.first(where: { $0.name.lowercased() == name }),
+              let encoded = item.value else { return nil }
+        return encoded.replacingOccurrences(of: "+", with: " ").removingPercentEncoding
     }
 
     /// Split a "host" or "host:port" string into its components. Tolerates a
@@ -262,6 +300,10 @@ class DeepLinkHandler: ObservableObject {
     @Published var showEnrollmentSuccess = false
     @Published var enrolledServerName: String?
 
+    /// The callsign the enrollment link gave, once it has been set on the operator. nil for a link
+    /// that gave none, while a new link is being processed, and after a failure.
+    @Published var enrolledCallsign: String?
+
     /// Non-nil while a config-profile deep link is awaiting user confirmation
     /// (mirroring the scanner path: show ProfileImportPreviewView, apply only
     /// on confirm). Set by processConfigProfile; cleared by confirmPendingProfile.
@@ -269,7 +311,20 @@ class DeepLinkHandler: ObservableObject {
 
     // CSREnrollmentService owns its own (untrusted-bootstrapping) URLSession,
     // so both the token-enroll and password-enroll deep-link paths reuse it.
-    private let csrEnrollmentService = CSREnrollmentService()
+    private static let csrEnrollmentService = CSREnrollmentService()
+
+    /// What both enroll paths call to enroll. The real service until a test replaces it, so that
+    /// the success and failure paths can be driven without a network.
+    var enrollWithCSR: (CSREnrollmentConfiguration) async throws -> TAKServer = { config in
+        try await DeepLinkHandler.csrEnrollmentService.enrollWithCSR(config: config)
+    }
+
+    /// What the success overlay says: the server, and the callsign when the link set one.
+    var enrollmentSuccessMessage: String {
+        let server = enrolledServerName ?? "server"
+        guard let callsign = enrolledCallsign else { return "Connected to \(server)!" }
+        return "Connected to \(server) as \(callsign)!"
+    }
 
     // MARK: - Handle Incoming URL
 
@@ -330,11 +385,12 @@ class DeepLinkHandler: ObservableObject {
             // already saved is dialed again with its new certificate. Nothing is
             // dialed here: the older TAKService.connect() opened a second connection
             // to the same server (#156).
-            let server = try await csrEnrollmentService.enrollWithCSR(config: config)
+            let server = try await enrollWithCSR(config)
 
             await MainActor.run {
                 isProcessing = false
                 enrolledServerName = server.name
+                enrolledCallsign = nil  // this link has no callsign; the overlay must not show an older one
                 showEnrollmentSuccess = true
                 print("[DeepLink] ✅ Password enrollment successful: \(server.name)")
             }
@@ -366,6 +422,7 @@ class DeepLinkHandler: ObservableObject {
         ProfileStore.shared.addProfile(profile)
         ProfileStore.shared.apply(profile)
         enrolledServerName = profile.name
+        enrolledCallsign = nil
         showEnrollmentSuccess = true
         print("[DeepLink] ✅ Config profile '\(profile.name)' imported and applied")
     }
@@ -409,6 +466,7 @@ class DeepLinkHandler: ObservableObject {
 
         isProcessing = false
         enrolledServerName = serverName
+        enrolledCallsign = nil
         showEnrollmentSuccess = true
 
         print("[DeepLink] ✅ Connected to \(serverName) via \(connect.protocolType.uppercased())")
@@ -426,6 +484,8 @@ class DeepLinkHandler: ObservableObject {
         await MainActor.run {
             isProcessing = true
             lastError = nil
+            // The callsign of the link before is not this link's.
+            enrolledCallsign = nil
         }
 
         // Streaming (CoT) port: explicit value or the TAK SSL default 8089.
@@ -460,11 +520,17 @@ class DeepLinkHandler: ObservableObject {
             // and dials it once, validating against the CA chain it enrolled. A
             // server that was already saved is dialed again with its new
             // certificate. Nothing is dialed here (#156).
-            let server = try await csrEnrollmentService.enrollWithCSR(config: config)
+            let server = try await enrollWithCSR(config)
 
             await MainActor.run {
                 isProcessing = false
                 enrolledServerName = server.name
+                // The callsign is applied only now that the enrollment has gone through: a link that
+                // fails leaves the operator's callsign as it was, and a link without one leaves it alone.
+                if let callsign = enrollment.callsign {
+                    PositionBroadcastService.shared.userCallsign = callsign
+                }
+                enrolledCallsign = enrollment.callsign
                 showEnrollmentSuccess = true
                 print("[DeepLink] ✅ Enrollment successful: \(server.name)")
             }
