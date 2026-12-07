@@ -279,8 +279,8 @@ struct RadialMenuItemButton: View {
             Circle()
                 .stroke(itemColor, lineWidth: 2)
 
-            Image(systemName: item.icon)
-                .font(.system(size: itemSize * 0.42, weight: .semibold))
+            // SF Symbol, or an "asset:" glyph from a plugin (X Voice).
+            IconImage(name: item.icon, size: itemSize * 0.42, weight: .semibold)
                 .foregroundColor(isSelected ? .white : itemColor)
         }
         .frame(width: itemSize, height: itemSize)

@@ -14,7 +14,7 @@ OmniTAK speaks Cursor-on-Target (CoT) over TLS to any TAK Server, supports data-
 
 **OmniTAK is live on the [App Store](https://apps.apple.com/us/app/omnitakmobile/id6755246992).** Current release **2.38.0**: KML placemarks as labeled yellow pins + a red-framed coordinate readout, UAS H.264 video with picture-in-picture, custom icon-pack import, expanded drawing tools (vertex / radius edit, drag-to-reposition, full 3D parity), lasso line/polygon selection, self-marker upgrades, and TAK/ATAK QR enrollment.
 
-Free, no ads, Apache-2.0. Requires iOS 17+.
+Free, no ads, Apache-2.0. Requires iOS 16+.
 
 ## Features
 
@@ -32,7 +32,7 @@ Free, no ads, Apache-2.0. Requires iOS 17+.
 
 ## Requirements
 
-- iOS 17.0 or later
+- iOS 16.0 or later (X Voice needs it for Apple's PushToTalk)
 - Xcode 15.4 or later
 - Swift 5.9
 - A TAK Server you can reach (BYO, see above)

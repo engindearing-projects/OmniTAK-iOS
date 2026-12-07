@@ -32,8 +32,28 @@ final class VoicePlugin: OmniTAKPlugin {
         controller = c
         host.registerMapOverlay { AnyView(VoicePTTOverlay(controller: c)) }
         host.registerSettingsRow(label: "X Voice", icon: "asset:XVoiceSpeakerMic")
-        c.start()
+        // Long-press on the map → X Voice opens the voice panel. Registered
+        // only while the plugin is on, and removed when it is switched off.
+        host.registerRadialAction(Self.radialItem) { _ in
+            NotificationCenter.default.post(name: .openVoicePanel, object: nil)
+        }
+        // Plugins are activated while the app is still being set up, before
+        // UIKit reports whether this is a background launch, so decide on the
+        // next main-queue turn. A launch into the foreground then starts
+        // voice when it becomes active.
+        DispatchQueue.main.async { [weak self, weak c] in
+            guard let self = self, let c = c, self.controller === c else { return }
+            c.startWhenInForeground(appState: UIApplication.shared.applicationState)
+        }
     }
+
+    /// The map long-press menu entry that opens the X Voice panel.
+    static let radialItem = RadialMenuItem(
+        icon: "asset:XVoiceSpeakerMic",
+        label: "X Voice",
+        color: BarTint.chat,
+        action: .custom("plugin_xvoice")
+    )
 
     func deactivate() {
         controller?.stop()
@@ -55,37 +75,72 @@ struct VoicePluginSettingsView: View {
     @AppStorage(VoiceController.statusTonesKey) private var statusTones = false
     @AppStorage(VoiceAudioEngine.micBoostKey) private var micBoost = VoiceAudioEngine.defaultMicBoostDb
     @AppStorage(VoiceAudioEngine.rxBoostKey) private var rxBoost = VoiceAudioEngine.defaultRxBoostDb
+    @State private var showEmergencyScreen = false
 
     var body: some View {
         Form {
-            Section("Connection") {
-                row("Slot 1 (VS1)", controller.slots[0].statusLine)
-                row("Slot 2 (VS2)", controller.isSlot2Enabled ? controller.slots[1].statusLine : "Off — pick a second channel")
-                row("Microphone", controller.micPermission)
-                if let n = controller.notice {
-                    Text(n).font(.footnote).foregroundColor(.orange)
-                }
-                HStack {
-                    Button(controller.slots[0].state == .off ? "Connect" : "Reconnect") { controller.reconnect() }
-                    Spacer()
-                    if controller.slots[0].state != .off {
-                        Button("Disconnect", role: .destructive) { controller.stop() }
+            if controller.emergencyActive {
+                Section {
+                    Label("Emergency alert active", systemImage: "sos")
+                        .font(.headline)
+                        .foregroundColor(.red)
+                    if controller.canShowEmergencyScreen {
+                        Button("Open Emergency screen") { showEmergencyScreen = true }
                     }
+                } footer: {
+                    Text(controller.emergencyCancelHint)
                 }
             }
 
-            Section("Channels") {
+            // One row per PTT button: its channel and how that channel's
+            // connection is doing. Tapping a row picks the channel.
+            Section {
                 NavigationLink {
                     VoiceChannelPicker(controller: controller, slot: 1)
                 } label: {
-                    row("PTT 1", controller.slots[0].currentChannelName)
+                    channelRow(VoiceChannelRow(slot: 1, status: controller.slots[0], slot2Enabled: true))
                 }
                 NavigationLink {
                     VoiceChannelPicker(controller: controller, slot: 2)
                 } label: {
-                    row("PTT 2", controller.isSlot2Enabled ? controller.slots[1].currentChannelName : "Off")
+                    channelRow(VoiceChannelRow(slot: 2, status: controller.slots[1],
+                                               slot2Enabled: controller.isSlot2Enabled))
                 }
                 .disabled(controller.slots[0].channels.isEmpty)
+                if controller.isSlot2Enabled {
+                    SwapChannelsButton(controller: controller)
+                }
+                HStack {
+                    Button(controller.slots[0].state == .off ? "Connect" : "Reconnect") { controller.reconnect() }
+                        .buttonStyle(.borderless)
+                    Spacer()
+                    if controller.slots[0].state != .off {
+                        Button("Disconnect", role: .destructive) { controller.stop() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if controller.micPermission == "Denied" {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Microphone access is off, so X Voice can't transmit.",
+                              systemImage: "mic.slash")
+                            .font(.footnote).foregroundColor(.orange)
+                        Button("Open iOS Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                    }
+                }
+                if let n = controller.notice {
+                    Label(n, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundColor(.orange)
+                }
+            } header: {
+                Text("Channels")
+            } footer: {
+                Text(Self.closingNote)
             }
 
             Section {
@@ -166,14 +221,89 @@ struct VoicePluginSettingsView: View {
                     .font(.caption).foregroundColor(.secondary)
             }
         }
+        .sheet(isPresented: $showEmergencyScreen) {
+            controller.emergencyScreen()
+        }
         .navigationTitle("X Voice")
     }
+
+    /// Under the Channels section: what closing OmniTAK does to voice.
+    static let closingNote = "Closing OmniTAK from the app switcher disconnects X Voice. Switching to another app or locking the phone keeps voice on."
 
     private func row(_ label: String, _ value: String) -> some View {
         HStack {
             Text(label)
             Spacer()
             Text(value).foregroundColor(.secondary).multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func channelRow(_ r: VoiceChannelRow) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if r.linked {
+                Image(systemName: "link").font(.caption.bold()).foregroundColor(.blue)
+                    .frame(width: 9).accessibilityHidden(true)
+            } else {
+                Circle().fill(r.tone.color).frame(width: 9, height: 9)
+                    .accessibilityHidden(true)
+            }
+            Text(r.label)
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(r.title).foregroundColor(.primary)
+                Text(r.detail).font(.caption).foregroundColor(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What the settings screen shows for one PTT button: the channel it talks
+/// on, and that channel's connection state without repeating the name.
+struct VoiceChannelRow: Equatable {
+    enum Tone: Equatable {
+        case off, working, ok, warning, problem
+        var color: Color {
+            switch self {
+            case .off: return .gray
+            case .working: return .orange
+            case .ok: return .green
+            case .warning: return .yellow
+            case .problem: return .red
+            }
+        }
+    }
+
+    let label: String
+    let title: String
+    let detail: String
+    let tone: Tone
+    /// PTT 2's channel is linked to PTT 1's on the server.
+    var linked: Bool { detail.hasPrefix("Linked") }
+
+    init(slot: Int, status: VoiceController.SlotStatus, slot2Enabled: Bool) {
+        label = "PTT \(slot)"
+        if slot == 2 && !slot2Enabled {
+            title = "Off"
+            detail = "Tap to pick a second channel"
+            tone = .off
+            return
+        }
+        title = status.currentChannelId == nil ? "No channel" : status.currentChannelName
+        // A connected slot's status line repeats the channel name
+        // ("Connected · Ops · listen only"); the row already shows it.
+        var line = status.statusLine
+        if status.currentChannelId != nil {
+            line = line.replacingOccurrences(of: " · \(status.currentChannelName)", with: "")
+        }
+        detail = line
+        switch status.state {
+        case .off: tone = .off
+        case .connecting, .reconnecting: tone = .working
+        case .connected:
+            tone = status.suppressed || line.hasPrefix("Same channel") || line.hasPrefix("Linked") ? .warning : .ok
+        case .noServer, .noCertificate, .failed: tone = .problem
         }
     }
 }
@@ -220,5 +350,27 @@ struct MicModeRow: View {
         case .wideSpectrum: return "Wide Spectrum"
         @unknown default: return "Automatic"
         }
+    }
+}
+
+/// Swaps PTT 1's and PTT 2's channels, so the other button keys each net.
+/// In the settings Channels section and in each channel picker.
+struct SwapChannelsButton: View {
+    @ObservedObject var controller: VoiceController
+
+    var body: some View {
+        Button {
+            controller.swapChannels()
+        } label: {
+            HStack {
+                Label(controller.swapInFlight ? "Swapping channels…" : "Swap PTT 1 and PTT 2 channels",
+                      systemImage: "arrow.up.arrow.down")
+                Spacer()
+                if controller.swapInFlight { ProgressView() }
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(!controller.canSwapChannels)
+        .accessibilityHint("PTT 1 moves to \(controller.slots[1].currentChannelName) and PTT 2 to \(controller.slots[0].currentChannelName)")
     }
 }

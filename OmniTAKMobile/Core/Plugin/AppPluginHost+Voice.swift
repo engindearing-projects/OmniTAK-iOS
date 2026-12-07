@@ -23,8 +23,14 @@
 import Foundation
 import Network
 import Security
+import Combine
+import SwiftUI
 
 extension AppPluginHost: VoiceHostBridge {
+
+    func setSelfPresenceDetail(_ xml: String?) {
+        PositionBroadcastService.shared.setAdditionalSelfDetail(name: "__xv", xml: xml)
+    }
 
     // MARK: - Transport (no-password, reuse-the-cert mTLS)
 
@@ -175,5 +181,17 @@ extension AppPluginHost: VoiceHostBridge {
 
     func isEmergencyActive() -> Bool {
         EmergencyBeaconService.shared.emergencyState.isActive
+    }
+
+    func emergencyActiveUpdates() -> AnyPublisher<Bool, Never> {
+        EmergencyBeaconService.shared.$emergencyState
+            .map(\.isActive)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .eraseToAnyPublisher()
+    }
+
+    func emergencyScreen() -> AnyView {
+        AnyView(EmergencyBeaconView())
     }
 }

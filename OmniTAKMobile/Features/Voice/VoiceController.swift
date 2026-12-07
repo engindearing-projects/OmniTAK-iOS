@@ -35,6 +35,7 @@ import AVFoundation
 import Combine
 import UIKit
 import PushToTalk
+import SwiftUI
 
 /// `system`: the PushToTalk system UI Talk button or a hands-free accessory.
 enum PTTSource: Hashable { case onScreen, bluetooth, system }
@@ -67,6 +68,9 @@ final class VoiceController: ObservableObject {
     @Published private(set) var micPermission = "Unknown"
     @Published private(set) var audioRoute = ""
     @Published var notice: String?
+    /// The host's emergency beacon is active. Followed live from the host, so
+    /// cancelling on the Emergency screen clears it here too.
+    @Published private(set) var emergencyActive = false
 
     var statusLine: String { slots[0].statusLine }
     var isTransmitting: Bool { transmittingSlot != nil }
@@ -109,6 +113,9 @@ final class VoiceController: ObservableObject {
     private var speakerTimer: Timer?
     private var routeObserver: NSObjectProtocol?
     private var bleCancellable: AnyCancellable?
+    private var emergencyCancellable: AnyCancellable?
+    /// The join-failure line currently on the panel, so a later join clears it.
+    private var joinFailureNotice: String?
     private var started = false
     private var startGeneration = 0
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -116,6 +123,7 @@ final class VoiceController: ObservableObject {
     private var txSlotForAudio: Int?
     /// Same-channel state already logged (so it is logged once per change).
     private var loggedSameChannel = false
+    private var loggedLinked = false
 
     init(bridge: VoiceHostBridge?) {
         self.bridge = bridge
@@ -147,6 +155,8 @@ final class VoiceController: ObservableObject {
             }
         }
         bleCancellable = blePTT.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        emergencyCancellable = bridge?.emergencyActiveUpdates()
+            .sink { [weak self] active in self?.emergencyActive = active }
         wireNativePTT()
         audio.onEngineRestart = { [weak self] reason in
             guard let self = self else { return }
@@ -164,12 +174,57 @@ final class VoiceController: ObservableObject {
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.releaseOnScreenPTT()
         })
-        // A speaker-mic switched on while the app was in the background.
+        // A speaker-mic switched on while the app was in the background; or
+        // voice held back by a background launch, now that OmniTAK is open.
         lifecycleObservers.append(NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self, self.started else { return }
+            guard let self = self else { return }
+            if self.startWhenActive {
+                self.startWhenActive = false
+                print("[Voice] OmniTAK is open — starting voice")
+                self.start()
+                return
+            }
+            guard self.started else { return }
             self.autoConnectSpeakerMicButton()
         })
+        // Quitting OmniTAK leaves voice: disconnect and give up iOS's Talk
+        // channel, which iOS would otherwise keep after the app is gone.
+        lifecycleObservers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.startWhenActive = false
+            guard self.started else { return }
+            print("[Voice] OmniTAK is quitting — leaving voice and the Talk channel")
+            self.stop()
+            self.nativePTT.waitUntilLeft(timeout: 2)
+        })
+    }
+
+    /// Voice is held back until OmniTAK is opened (see startWhenInForeground).
+    private(set) var startWhenActive = false
+
+    /// Start voice only while OmniTAK is open and active. At launch that is
+    /// not yet so: a normal launch is still inactive, and voice starts when
+    /// it becomes active. iOS also launches OmniTAK in the background (after
+    /// it was closed: to restore the Talk channel, for a location update, a
+    /// Bluetooth event…), and then voice waits until the operator opens it,
+    /// so closing the app keeps it off.
+    func startWhenInForeground(appState: UIApplication.State) {
+        guard Self.startsVoiceNow(appState: appState) else {
+            startWhenActive = true
+            print("[Voice] OmniTAK isn't open yet (state \(appState.rawValue)) — voice waits until it is")
+            return
+        }
+        startWhenActive = false
+        start()
+    }
+
+    /// Only an active app starts voice. `.inactive` waits too: it is what a
+    /// normal launch reports until it becomes active, and UIKit can report
+    /// it early in a background launch as well.
+    static func startsVoiceNow(appState: UIApplication.State) -> Bool {
+        appState == .active
     }
 
     deinit { lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) } }
@@ -246,6 +301,19 @@ final class VoiceController: ObservableObject {
             self.held = [1: [], 2: []]
             self.stopBurst()
         }
+        nativePTT.onJoinFailed = { [weak self] error in
+            guard let self = self else { return }
+            let text = NativePTTManager.joinFailureNotice(for: error)
+            self.joinFailureNotice = text
+            self.notice = text
+        }
+        nativePTT.onJoinedChannel = { [weak self] in
+            // Clear our own join-failure line once the join goes through, and
+            // only that line: another notice may have replaced it since.
+            guard let self = self, let shown = self.joinFailureNotice else { return }
+            if self.notice == shown { self.notice = nil }
+            self.joinFailureNotice = nil
+        }
         nativePTT.onLeftChannel = { [weak self] reason in
             // The operator left X Voice from the system UI: stop voice.
             if reason == .userRequest { self?.stop() }
@@ -318,6 +386,29 @@ final class VoiceController: ObservableObject {
     //  (down+up), so on that device it always fires.
 
     static let emergencyLongPress: TimeInterval = EmergencyPressTracker.longPress
+
+    /// Whether the host can show its Emergency screen from the voice panel.
+    var canShowEmergencyScreen: Bool { bridge != nil }
+
+    /// The host's Emergency screen, where an active alert is cancelled.
+    func emergencyScreen() -> AnyView {
+        bridge?.emergencyScreen() ?? AnyView(EmptyView())
+    }
+
+    /// How to cancel the active alert, for the panel's emergency row.
+    var emergencyCancelHint: String { Self.emergencyCancelHint(for: blePTT.connectedKind) }
+
+    /// Only a key that reports press and release separately (AINA) can be
+    /// held for 1 s to cancel. The Inrico BT02 key sends a single pulse, so
+    /// every press fires; on it, and with no speaker-mic, cancelling is done
+    /// on the Emergency screen.
+    static func emergencyCancelHint(for kind: BLEPTTManager.Kind?) -> String {
+        if kind == .ainaV2 {
+            return "Cancel it on the Emergency screen, or hold the speaker-mic's emergency button for 1 s."
+        }
+        return "Cancel it on the Emergency screen."
+    }
+
     private var emergency = EmergencyPressTracker()
     private var emergencyCancelTimer: DispatchWorkItem?
 
@@ -374,12 +465,14 @@ final class VoiceController: ObservableObject {
                 // confirm with a moderate cue in the speaker-mic instead.
                 audio.playCue(VoiceTones.emergencyCue())
             }
-            notice = "Emergency alert sent. Hold the emergency button 1 s to cancel."
+            // No notice: the panel shows the live alert state (emergencyActive)
+            // with how to cancel it. A fixed "hold 1 s to cancel" line stayed
+            // after the alert was cancelled on the Emergency screen, and the
+            // Inrico BT02's key is a single pulse that cannot be held.
         case .cancel:
             print("[Voice] emergency \(detail) — CANCEL")
             bridge?.setEmergency(active: false, reason: "speaker-mic emergency cancel (\(detail))")
             audio.playTone(VoiceTones.deny())
-            notice = "Emergency alert cancelled."
         }
     }
 
@@ -439,12 +532,41 @@ final class VoiceController: ObservableObject {
     /// Slot 2 is live and in its own channel (not shared with slot 1).
     private var isSlot2Usable: Bool {
         let s2 = slots[1]
-        return clients[2] != nil && s2.state == .connected && s2.currentChannelId != nil && !slotsShareChannel
+        return clients[2] != nil && s2.state == .connected && s2.currentChannelId != nil && !slotsShareAudio
     }
 
     private var slotsShareChannel: Bool {
         guard clients[2] != nil, let a = slots[0].currentChannelId, let b = slots[1].currentChannelId else { return false }
         return a == b
+    }
+
+    /// Server-side channel links, as slot 1's session sees them (slot 2's
+    /// until slot 1 has reported; same server, same tree).
+    private var linksBySlot: [Int: ChannelLinkGraph] = [:]
+    private var channelLinks: ChannelLinkGraph { linksBySlot[1] ?? linksBySlot[2] ?? ChannelLinkGraph() }
+    /// Each slot's own Mumble session id, to recognise our other session's audio.
+    private var sessionBySlot: [Int: UInt32] = [:]
+
+    /// Slot 1 and slot 2 hear the same audio: one channel, or channels linked
+    /// on the server (an admin linking them). Treated like one shared channel:
+    /// slot 2's copy isn't played and PTT 2 talks on slot 1.
+    var slotsShareAudio: Bool {
+        guard clients[2] != nil else { return false }
+        return channelLinks.shareAudio(slots[0].currentChannelId, slots[1].currentChannelId)
+    }
+
+    /// Shared through a server link, not by being in the same channel.
+    var slotsLinked: Bool { slotsShareAudio && !slotsShareChannel }
+
+    /// Whether a frame from `session` on `slot` must not be played: slot 2's
+    /// copy while the slots share audio, or our own other session's voice
+    /// (a link sends it back to us).
+    static func dropsPlayback(slot: Int, session: UInt32, slotsShareAudio: Bool,
+                              sessionBySlot: [Int: UInt32]) -> Bool {
+        if slot == 2 && slotsShareAudio { return true }
+        let other = slot == 1 ? 2 : 1
+        if let mine = sessionBySlot[other], mine == session { return true }
+        return false
     }
 
     private static func sameName(_ a: String?, _ b: String?) -> Bool {
@@ -540,22 +662,28 @@ final class VoiceController: ObservableObject {
 
     /// Take slot 2 down without forgetting its channel (it returns with slot 1).
     private func parkSlot2(_ why: String) {
+        cancelSwap()
         if burstSlot == 2 { endTX() }
         held[2] = []
         clients[2]?.stop(); clients[2] = nil
+        sessionBySlot[2] = nil; linksBySlot[2] = nil
         var st = SlotStatus()
         st.statusLine = why
         slots[1] = st
+        publishPresence()
     }
 
     func stop() {
+        cancelSwap()
         started = false
+        startWhenActive = false
         if burstSlot != nil { endTX() }
         held = [1: [], 2: []]
         clients[2]?.stop(); clients[1]?.stop()   // slot 2 first, like Android
         nativePTT.setActiveRemoteParticipant(nil)
         nativePTT.leave()
         clients.removeAll()
+        sessionBySlot.removeAll(); linksBySlot.removeAll()
         audio.stop()
         blePTT.stop()
         emergencyCancelTimer?.cancel(); emergencyCancelTimer = nil
@@ -564,6 +692,7 @@ final class VoiceController: ObservableObject {
         speakerLastHeard.removeAll(); activeSpeakers = []
         slots = [SlotStatus(), SlotStatus()]
         setSlot(1, .off, "Voice off")
+        publishPresence()
     }
 
     func reconnect() { stop(); start() }
@@ -624,6 +753,226 @@ final class VoiceController: ObservableObject {
         }
     }
 
+    // MARK: - Channel swap (TAK-XVoice ChannelSwap)
+    //
+    // Swapping is how an operator changes which button keys which net: PTT 1
+    // is bound to slot 1 and PTT 2 to slot 2, so the channels move between
+    // the slots. Two self-moves on the two live sessions; either can be
+    // refused by the server, so a half-done swap is rolled back rather than
+    // left with both sessions in one channel. Talking is blocked meanwhile.
+
+    enum SwapRefusal: Equatable {
+        case swapInProgress, transmitting, notConnected, noChannel2, channel2NotJoined, sameChannel
+
+        var message: String {
+            switch self {
+            case .swapInProgress: return "A channel swap is already in progress."
+            case .transmitting: return "Release PTT before swapping channels."
+            case .notConnected: return "PTT 1 isn't connected to a channel yet."
+            case .noChannel2: return "Pick a channel for PTT 2 first, then swap."
+            case .channel2NotJoined: return "PTT 2 hasn't joined its channel yet. Try again in a moment."
+            case .sameChannel: return "PTT 1 and PTT 2 are in the same channel, so there's nothing to swap."
+            }
+        }
+    }
+
+    struct SwapPlan: Equatable {
+        let ch1From: UInt32
+        let ch2From: UInt32
+    }
+
+    /// Whether a swap may start, and the plan if so (ChannelSwap.decide).
+    static func decideSwap(slot1Connected: Bool, ch1: UInt32?, slot2Enabled: Bool, slot2Connected: Bool,
+                           ch2: UInt32?, transmitting: Bool, swapInFlight: Bool) -> Result<SwapPlan, SwapRefusalError> {
+        let refusal: SwapRefusal?
+        if swapInFlight { refusal = .swapInProgress }
+        else if transmitting { refusal = .transmitting }
+        else if !slot1Connected || ch1 == nil { refusal = .notConnected }
+        else if !slot2Enabled { refusal = .noChannel2 }
+        else if !slot2Connected || ch2 == nil { refusal = .channel2NotJoined }
+        else if ch1 == ch2 { refusal = .sameChannel }
+        else { refusal = nil }
+        if let r = refusal { return .failure(SwapRefusalError(reason: r)) }
+        return .success(SwapPlan(ch1From: ch1!, ch2From: ch2!))
+    }
+    struct SwapRefusalError: Error, Equatable { let reason: SwapRefusal }
+
+    enum SwapResolution: Equatable { case done, wait, rollBack(slot: Int, to: UInt32), nothingMoved }
+
+    /// What to do given where the server has put each slot (ChannelSwap.resolve).
+    /// Before the deadline only completion counts; after it a half swap is
+    /// rolled back.
+    static func resolveSwap(_ plan: SwapPlan, observed1: UInt32?, observed2: UInt32?, timedOut: Bool) -> SwapResolution {
+        let moved1 = observed1 == plan.ch2From, moved2 = observed2 == plan.ch1From
+        if moved1 && moved2 { return .done }
+        if !timedOut { return .wait }
+        if moved1 { return .rollBack(slot: 1, to: plan.ch1From) }
+        if moved2 { return .rollBack(slot: 2, to: plan.ch2From) }
+        return .nothingMoved
+    }
+
+    @Published private(set) var swapInFlight = false
+    private var swapPlan: SwapPlan?
+    private var swapRollingBack: Int?
+    private var swapDeadline: DispatchWorkItem?
+    private var swapSavedChannels: [Int: (name: String?, id: UInt32?)] = [:]
+    static let swapTimeout: TimeInterval = 5
+
+    private var swapDecision: Result<SwapPlan, SwapRefusalError> {
+        Self.decideSwap(slot1Connected: slots[0].state == .connected, ch1: slots[0].currentChannelId,
+                        slot2Enabled: isSlot2Enabled,
+                        slot2Connected: clients[2] != nil && slots[1].state == .connected,
+                        ch2: slots[1].currentChannelId, transmitting: burstSlot != nil,
+                        swapInFlight: swapInFlight)
+    }
+
+    /// True when the swap button would do something right now.
+    var canSwapChannels: Bool { if case .success = swapDecision { return true }; return false }
+
+    /// Swap PTT 1's and PTT 2's channels.
+    func swapChannels() {
+        let plan: SwapPlan
+        switch swapDecision {
+        case .failure(let e): notice = e.reason.message; return
+        case .success(let p): plan = p
+        }
+        guard let c1 = clients[1], let c2 = clients[2] else { return }
+        print("[Voice] swapping channels: PTT 1 \(plan.ch1From) → \(plan.ch2From), PTT 2 \(plan.ch2From) → \(plan.ch1From)")
+        held = [1: [], 2: []]
+        swapSavedChannels = [1: (configuredName(1), configuredId(1)), 2: (configuredName(2), configuredId(2))]
+        swapPlan = plan
+        swapRollingBack = nil
+        swapInFlight = true
+        notice = nil
+        c1.join(channelId: plan.ch2From)
+        c2.join(channelId: plan.ch1From)
+        armSwapDeadline()
+    }
+
+    private func armSwapDeadline() {
+        swapDeadline?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.evaluateSwap(timedOut: true) }
+        swapDeadline = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.swapTimeout, execute: w)
+    }
+
+    private func evaluateSwap(timedOut: Bool) {
+        guard swapInFlight, let plan = swapPlan else { return }
+        let o1 = slots[0].currentChannelId, o2 = slots[1].currentChannelId
+        if let k = swapRollingBack {
+            let home = k == 1 ? o1 == plan.ch1From : o2 == plan.ch2From
+            guard home || timedOut else { return }
+            finishSwap(ok: false, why: "The server refused part of the swap, so the channels were put back.")
+            return
+        }
+        switch Self.resolveSwap(plan, observed1: o1, observed2: o2, timedOut: timedOut) {
+        case .wait: return
+        case .done: finishSwap(ok: true, why: nil)
+        case .nothingMoved: finishSwap(ok: false, why: "The server didn't allow the swap. Both channels are unchanged.")
+        case .rollBack(let slot, let to):
+            print("[Voice] swap half done after \(Self.swapTimeout) s — moving PTT \(slot) back to \(to)")
+            swapRollingBack = slot
+            clients[slot]?.join(channelId: to)
+            armSwapDeadline()
+        }
+    }
+
+    private func finishSwap(ok: Bool, why: String?) {
+        swapDeadline?.cancel(); swapDeadline = nil
+        swapInFlight = false
+        swapPlan = nil
+        swapRollingBack = nil
+        if ok {
+            for slot in [1, 2] {
+                if let id = slots[slot - 1].currentChannelId {
+                    saveChannel(slot, id: id, name: slots[slot - 1].currentChannelName)
+                    lastChannelBySlot[slot] = id
+                }
+            }
+            print("[Voice] swap done: PTT 1 in \(slots[0].currentChannelName), PTT 2 in \(slots[1].currentChannelName)")
+            playStatus(.join)
+        } else {
+            restoreSwapSavedChannels()
+            print("[Voice] swap failed: \(why ?? "")")
+        }
+        swapSavedChannels = [:]
+        if let why = why { notice = why }
+        refreshStatusLine(1); refreshStatusLine(2)
+        nativePTT.updateDescriptor(name: systemChannelName())
+        checkSameChannel()
+        publishPresence()
+    }
+
+    private func restoreSwapSavedChannels() {
+        for (slot, saved) in swapSavedChannels {
+            if let name = saved.name, let id = saved.id { saveChannel(slot, id: id, name: name) }
+            else if let name = saved.name { UserDefaults.standard.set(name, forKey: Self.channelKey(slot)) }
+        }
+    }
+
+    /// Abandon a swap (voice stopped, PTT 2 taken down): put the saved
+    /// channels back so the next connect goes where the operator had them.
+    private func cancelSwap() {
+        guard swapInFlight else { return }
+        print("[Voice] swap cancelled")
+        swapDeadline?.cancel(); swapDeadline = nil
+        swapInFlight = false; swapPlan = nil; swapRollingBack = nil
+        restoreSwapSavedChannels()
+        swapSavedChannels = [:]
+    }
+
+    // MARK: - XV presence (TAK-XVoice <__xv>)
+    //
+    // Android X Voice marks a Mumble user as an XV device only when that
+    // user's TAK position report carries `<__xv mumbleSession="N">` with the
+    // user's Mumble session id (XvCotPublisher / XvCotListener). Without it
+    // OmniTAK users show as "(non-XV)": dimmed, no find-on-map, no move
+    // actions. So while voice is connected the self position report carries
+    // the same detail. Android binds it to the report's own uid and ignores
+    // the inner uid attribute.
+
+    /// Advertised capabilities. Empty: no "direct-call" (XV private calls
+    /// aren't supported on iOS yet), so Android won't offer them.
+    static let presenceCapabilities: [String] = []
+    static let presenceVersion = "ios-0.2.0"
+
+    static func presenceDetail(version: String, uid: String, server: String?, session: UInt32?,
+                               callsign: String, channels: [Channel]) -> String {
+        var attrs = "ver=\"\(version.xmlEscaped)\" uid=\"\(uid.xmlEscaped)\" caps=\"\(presenceCapabilities.joined(separator: ",").xmlEscaped)\""
+        if let server = server, !server.isEmpty { attrs += " server=\"\(server.xmlEscaped)\"" }
+        if let session = session { attrs += " mumbleSession=\"\(session)\"" }
+        if !callsign.isEmpty { attrs += " callsign=\"\(callsign.xmlEscaped)\"" }
+        guard !channels.isEmpty else { return "<__xv \(attrs)/>" }
+        let chans = channels.map { "<ch name=\"\($0.name.xmlEscaped)\" id=\"\($0.id)\"/>" }.joined()
+        return "<__xv \(attrs)><channels>\(chans)</channels></__xv>"
+    }
+
+    private var lastPublishedPresence: String?
+
+    /// Carry (or stop carrying) `<__xv>` on the self position report: slot
+    /// 1's session (as Android publishes its primary session) and the
+    /// channels both slots are in.
+    private func publishPresence() {
+        var xml: String?
+        if started, slots[0].state == .connected, let bridge = bridge, let session = sessionBySlot[1] {
+            var chans: [Channel] = []
+            for slot in [1, 2] {
+                let st = slots[slot - 1]
+                if slot == 2 && (clients[2] == nil || st.state != .connected) { continue }
+                if let id = st.currentChannelId, !chans.contains(where: { $0.id == id }) {
+                    chans.append(Channel(id: id, name: st.currentChannelName))
+                }
+            }
+            xml = Self.presenceDetail(version: Self.presenceVersion, uid: bridge.selfUid(),
+                                      server: bridge.activeServerHost(), session: session,
+                                      callsign: bridge.selfCallsign(), channels: chans)
+        }
+        guard xml != lastPublishedPresence else { return }
+        lastPublishedPresence = xml
+        bridge?.setSelfPresenceDetail(xml)
+        print(xml == nil ? "[Voice] XV presence: off" : "[Voice] XV presence: \(xml!)")
+    }
+
     // MARK: - Status helpers
 
     private func setSlot(_ slot: Int, _ s: ConnState, _ line: String) {
@@ -635,23 +984,44 @@ final class VoiceController: ObservableObject {
     private func refreshStatusLine(_ slot: Int) {
         var st = slots[slot - 1]
         guard st.state == .connected else { return }
+        if swapInFlight { st.statusLine = "Swapping channels…"; slots[slot - 1] = st; return }
         var line = "Connected · \(st.currentChannelName)"
         if st.suppressed { line += " · listen only" }
         if slot == 2 && slotsShareChannel { line = "Same channel as PTT 1 — paused" }
+        else if slot == 2 && slotsLinked { line = "Linked to PTT 1's channel · talks on PTT 1" }
         st.statusLine = line
         slots[slot - 1] = st
     }
 
     private func checkSameChannel() {
-        let same = slotsShareChannel
-        if same != loggedSameChannel {
+        let same = slotsShareAudio
+        let linked = slotsLinked
+        if same != loggedSameChannel || linked != loggedLinked {
             loggedSameChannel = same
-            print("[Voice] slot channels: VS1=\(slots[0].currentChannelId.map(String.init) ?? "nil") VS2=\(slots[1].currentChannelId.map(String.init) ?? "nil") configured VS1='\(configuredName(1) ?? "")' VS2='\(configuredName(2) ?? "")'")
-            print(same ? "[Voice] slots share a channel — PTT 2 falls back to slot 1, slot 2 RX muted"
+            loggedLinked = linked
+            print("[Voice] slot channels: VS1=\(slots[0].currentChannelId.map(String.init) ?? "nil") VS2=\(slots[1].currentChannelId.map(String.init) ?? "nil") configured VS1='\(configuredName(1) ?? "")' VS2='\(configuredName(2) ?? "")' linked=\(linked)")
+            print(same ? "[Voice] slots share audio (\(linked ? "linked on the server" : "same channel")) — PTT 2 falls back to slot 1, slot 2 RX muted"
                        : "[Voice] slots in separate channels again")
-            if same { notice = "The server put PTT 2 in PTT 1's channel — PTT 2 is paused. Pick another channel for PTT 2." }
+            if same {
+                notice = linked
+                    ? "PTT 1's and PTT 2's channels are linked on the server. You'll hear each transmission once, and PTT 2 talks on PTT 1's channel until they're unlinked."
+                    : "The server put PTT 2 in PTT 1's channel — PTT 2 is paused. Pick another channel for PTT 2."
+                // A PTT 2 burst on slot 2 would now reach PTT 1's channel too.
+                if burstSlot == 2 { endBurstForChannelChange("PTT 2's channel now shares audio with PTT 1") }
+            }
         }
         refreshStatusLine(2)
+    }
+
+    /// The server moved or linked the channel under a live transmission. End
+    /// it so the rest doesn't land on a channel the operator didn't key; like
+    /// the TX time limit, a fresh press is needed (TAK-XVoice PR 151).
+    private func endBurstForChannelChange(_ why: String) {
+        guard burstSlot != nil else { return }
+        print("[Voice] \(why) — ending the transmission in progress; press again to talk")
+        notice = "Your channel changed while you were talking. Release PTT and press again."
+        held = [1: [], 2: []]
+        stopBurst()
     }
 
     private func requestMic(_ done: @escaping (Bool) -> Void) {
@@ -770,6 +1140,11 @@ final class VoiceController: ObservableObject {
 
     func pttDown(slot: Int, source: PTTSource) {
         guard slot == 1 || slot == 2 else { return }
+        guard !swapInFlight else {
+            print("[Voice] PTT \(slot) ignored: channels are being swapped")
+            notice = "Swapping channels — press again in a moment."
+            return
+        }
         held[slot, default: []].insert(source)
         guard txState == .idle, pressedSlot == nil else { return }       // first press wins
 
@@ -1095,7 +1470,8 @@ extension VoiceController: MumbleClientDelegate {
         switch s {
         case .idle: break
         case .connecting: setSlot(slot, .connecting, "Connecting…")
-        case .connected:
+        case .connected(let session):
+            sessionBySlot[slot] = session
             if slot == 1 {
                 slot1WasConnected = true
                 nativePTT.join(name: systemChannelName())
@@ -1124,6 +1500,7 @@ extension VoiceController: MumbleClientDelegate {
             if slot == 1 { nativePTT.setServiceStatus(.unavailable) }
             if slot == 1 { parkSlot2(isSlot2Enabled ? "Waiting for PTT 1" : "Off") }
         }
+        publishPresence()
     }
 
     func mumble(_ client: MumbleClient, channelsChanged ch: [UInt32: String], current: UInt32?,
@@ -1131,11 +1508,19 @@ extension VoiceController: MumbleClientDelegate {
         let slot = client.slot
         guard clients[slot] === client else { return }
         var st = slots[slot - 1]
+        let previousChannel = st.currentChannelId
         st.channels = ch.map { Channel(id: $0.key, name: $0.key == 0 ? "Lobby" : $0.value) }.sorted { $0.id < $1.id }
         st.currentChannelId = current
         st.suppressed = suppressed
         st.settled = settled
         slots[slot - 1] = st
+        // Mid-swap the slots pass through each other's channel: don't save,
+        // pause or warn about it; the swap saves both channels when it's done.
+        if swapInFlight {
+            refreshStatusLine(slot)
+            evaluateSwap(timedOut: false)
+            return
+        }
         // Remember where the server actually put slot 1 (admin moves included).
         // Only when it's where we asked to be (or an adopted admin move) — a
         // refused or missing target must not overwrite the operator's choice.
@@ -1161,8 +1546,21 @@ extension VoiceController: MumbleClientDelegate {
         nativePTT.updateDescriptor(name: systemChannelName())
         if slot == 1 { maybeStartSlot2() }
         checkSameChannel()
+        publishPresence()
         // If the slot that owns the mic just became listen-only, stop.
         if suppressed, burstSlot == slot { endTX() }
+        // Moved (by an admin, or a removed channel) while transmitting on it.
+        if burstSlot == slot, let prev = previousChannel, let cur = current, prev != cur {
+            endBurstForChannelChange("slot \(slot) moved from channel \(prev) to \(cur)")
+        }
+    }
+
+    func mumble(_ client: MumbleClient, linksChanged links: ChannelLinkGraph) {
+        let slot = client.slot
+        guard clients[slot] === client else { return }
+        linksBySlot[slot] = links
+        checkSameChannel()
+        refreshStatusLine(2)
     }
 
     func mumble(_ client: MumbleClient, joinRefused channelName: String) {
@@ -1178,8 +1576,11 @@ extension VoiceController: MumbleClientDelegate {
         let key = Self.speakerKey(slot: slot, session: session)
         DispatchQueue.main.async {
             guard self.clients[slot] === client else { return }   // stale (parked/stopped) client
-            // Slots sharing a channel would play every speaker twice: keep slot 1's copy.
-            if slot == 2 && self.slotsShareChannel { return }
+            // Slots sharing audio (one channel, or linked on the server) would
+            // play every speaker twice: keep slot 1's copy. Never play our own
+            // other session, which a link sends back to us.
+            if Self.dropsPlayback(slot: slot, session: session, slotsShareAudio: self.slotsShareAudio,
+                                  sessionBySlot: self.sessionBySlot) { return }
             if !opus.isEmpty { self.audio.playOpus(opus, speaker: key, slot: slot) }
             if terminator { self.audio.endOfStream(speaker: key) }
             if terminator { self.speakerLastHeard[key] = nil }

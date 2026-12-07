@@ -20,7 +20,7 @@ struct ATAKToolsView: View {
         if showDisabledTools {
             return ATAKTool.allTools
         } else {
-            return ATAKTool.allTools.filter { pluginManager.isToolEnabled($0.id) }
+            return ATAKTool.allTools.filter { pluginManager.isToolEnabled($0.enabledID) }
         }
     }
 
@@ -41,7 +41,7 @@ struct ATAKToolsView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 0) {
                         ForEach(visibleTools) { tool in
-                            let isEnabled = pluginManager.isToolEnabled(tool.id)
+                            let isEnabled = pluginManager.isToolEnabled(tool.enabledID)
                             ToolButton(
                                 tool: tool,
                                 isEnabled: isEnabled,
@@ -77,6 +77,14 @@ struct ATAKToolsView: View {
             // MapViewController owns the actual mode change.
             NotificationCenter.default.post(name: .startLassoMode, object: nil)
             isPresented = false  // Dismiss tools menu so the user can draw
+        case "voice":
+            // The X Voice panel is a sheet on the plugin's map overlay, opened
+            // the same way as the toolbar shortcut. Post once the grid is off
+            // screen, like the sheet tools below.
+            isPresented = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                NotificationCenter.default.post(name: .openVoicePanel, object: nil)
+            }
 
         default:
             // Everything else routes through the single dispatcher
@@ -153,8 +161,7 @@ struct ToolButton: View {
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 VStack(spacing: 8) {
-                    Image(systemName: tool.iconName)
-                        .font(.system(size: 32))
+                    IconImage(name: tool.iconName, size: 32)
                         .foregroundColor(isEnabled ? .white : .gray.opacity(0.4))
                         .frame(height: 44)
 
@@ -206,6 +213,12 @@ struct ATAKTool: Identifiable {
     let displayName: String
     let iconName: String
     let description: String
+    /// The registered plugin (reverse-DNS id) whose Settings → Plugins toggle
+    /// enables this tile, when it isn't the tile's own id.
+    var pluginID: String? = nil
+
+    /// The id `PluginSettingsManager.isToolEnabled` gates this tile by.
+    var enabledID: String { pluginID ?? id }
 
     /// Map-mode commands that live only in the grid (they drive map
     /// state via notifications/bindings, not sheets, so they aren't in
@@ -214,6 +227,17 @@ struct ATAKTool: Identifiable {
         ATAKTool(id: "drawing", displayName: "Drawing", iconName: "pencil.tip.crop.circle", description: "Draw on map"),
         ATAKTool(id: "measure", displayName: "Measure", iconName: "ruler", description: "Distance and area measurement"),
         ATAKTool(id: "lasso", displayName: "Select", iconName: "lasso", description: "Multi-select features in a freehand region (long-press + drag)"),
+    ]
+
+    /// Plugin panels that live only in the grid: they open a plugin's own
+    /// panel, not a ToolRegistry sheet. Enabled state comes from the
+    /// plugin's Settings → Plugins toggle (`pluginID`, through
+    /// PluginSettingsManager.isToolEnabled),
+    /// so like every other tile, a switched-off plugin is greyed out, or
+    /// hidden when "Show disabled tools" is off.
+    private static let pluginPanelTools: [ATAKTool] = [
+        ATAKTool(id: "voice", displayName: "X Voice", iconName: "asset:XVoiceSpeakerMic", description: "Push-to-talk voice channels",
+                 pluginID: "com.atakmap.android.xv.plugin"),
     ]
 
     /// Grid layout order. Sheet tools resolve through ToolRegistry (the
@@ -229,7 +253,7 @@ struct ATAKTool: Identifiable {
         // Row 3 - Tactical
         "alert", "pointer", "casevac", "nineline", "bloodhound",
         // Row 4 - Utilities & Reports
-        "spotrep", "turnbyturn", "meshtastic",
+        "spotrep", "turnbyturn", "meshtastic", "voice",
         // Row 5 - Map-driven destinations (absorbed from removed navigation drawer)
         "contacts", "selfsa", "missionsync", "elevation", "los",
         // Row 6 - Hierarchy & Utilities
@@ -239,6 +263,9 @@ struct ATAKTool: Identifiable {
     static let allTools: [ATAKTool] = gridOrder.compactMap { id in
         if let command = mapCommandTools.first(where: { $0.id == id }) {
             return command
+        }
+        if let panel = pluginPanelTools.first(where: { $0.id == id }) {
+            return panel
         }
         guard let descriptor = ToolRegistry.descriptor(for: id) else { return nil }
         return ATAKTool(

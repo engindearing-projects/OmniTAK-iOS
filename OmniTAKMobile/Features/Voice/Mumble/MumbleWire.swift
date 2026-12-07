@@ -92,6 +92,92 @@ struct MumbleProtoFields {
     }
     func string(_ field: Int) -> String? { bytes(field).flatMap { String(data: $0, encoding: .utf8) } }
     func has(_ field: Int) -> Bool { values[field] != nil }
+
+    /// Every value of a repeated uint32 field, unpacked (one varint per
+    /// entry, as Murmur sends them) or packed (one length-delimited run).
+    func uint32s(_ field: Int) -> [UInt32] {
+        var out: [UInt32] = []
+        for v in values[field] ?? [] {
+            switch v {
+            case .varint(let x): out.append(UInt32(truncatingIfNeeded: x))
+            case .bytes(let d):
+                var i = d.startIndex, x: UInt64 = 0, shift: UInt64 = 0
+                while i < d.endIndex {
+                    let b = d[i]; i += 1
+                    x |= UInt64(b & 0x7F) << shift
+                    if b & 0x80 == 0 { out.append(UInt32(truncatingIfNeeded: x)); x = 0; shift = 0 }
+                    else { shift += 7; if shift > 63 { return out } }
+                }
+            default: break
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Server-side channel links
+
+/// Channel links as one Mumble session sees them (TAK-XVoice ChannelLinkGraph).
+///
+/// Murmur forwards speech across channel links, transitively: a talker in A
+/// is heard in every channel reachable from A. X Voice runs one session per
+/// slot, so when PTT 1's and PTT 2's channels are linked, both sessions get
+/// every transmission, including our own from the other session. Callers use
+/// `shareAudio` to treat that pair like one shared channel.
+///
+/// Fed from ChannelState (links 4, links_add 6, links_remove 7) and
+/// ChannelRemove. Murmur sends the full `links` list on the initial sync and
+/// deltas afterwards; a ChannelState with none of the three leaves links
+/// alone. Links are symmetric, so both directions are recorded.
+struct ChannelLinkGraph: Equatable {
+    private(set) var adjacency: [UInt32: Set<UInt32>] = [:]
+
+    /// Returns true when the links changed.
+    @discardableResult
+    mutating func apply(channel: UInt32, links: [UInt32], linksAdd: [UInt32], linksRemove: [UInt32]) -> Bool {
+        let before = adjacency
+        if !links.isEmpty {
+            for old in adjacency[channel] ?? [] { unlink(channel, old) }
+            for l in links { link(channel, l) }
+        }
+        for l in linksAdd { link(channel, l) }
+        for l in linksRemove { unlink(channel, l) }
+        return adjacency != before
+    }
+
+    @discardableResult
+    mutating func remove(channel: UInt32) -> Bool {
+        guard let peers = adjacency.removeValue(forKey: channel) else { return false }
+        for p in peers { adjacency[p]?.remove(channel); if adjacency[p]?.isEmpty == true { adjacency[p] = nil } }
+        return true
+    }
+
+    /// True when audio in `a` is heard in `b`: the same channel, or linked
+    /// directly or through other links.
+    func shareAudio(_ a: UInt32?, _ b: UInt32?) -> Bool {
+        guard let a = a, let b = b else { return false }
+        if a == b { return true }
+        var seen: Set<UInt32> = [a], queue = [a]
+        while !queue.isEmpty {
+            let next = queue.removeFirst()
+            for n in adjacency[next] ?? [] {
+                if n == b { return true }
+                if seen.insert(n).inserted { queue.append(n) }
+            }
+        }
+        return false
+    }
+
+    private mutating func link(_ a: UInt32, _ b: UInt32) {
+        guard a != b else { return }
+        adjacency[a, default: []].insert(b)
+        adjacency[b, default: []].insert(a)
+    }
+
+    private mutating func unlink(_ a: UInt32, _ b: UInt32) {
+        adjacency[a]?.remove(b); if adjacency[a]?.isEmpty == true { adjacency[a] = nil }
+        adjacency[b]?.remove(a); if adjacency[b]?.isEmpty == true { adjacency[b] = nil }
+    }
 }
 
 // MARK: - Mumble varint (used inside legacy voice packets)

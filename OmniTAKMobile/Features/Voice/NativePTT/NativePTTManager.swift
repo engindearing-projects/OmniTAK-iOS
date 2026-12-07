@@ -45,6 +45,7 @@ final class NativePTTManager: NSObject {
     var onAudioDeactivated: (() -> Void)?
     var onLeftChannel: ((PTChannelLeaveReason) -> Void)?
     var onJoinedChannel: (() -> Void)?
+    var onJoinFailed: ((Error) -> Void)?
 
     private var manager: PTChannelManager?
     private(set) var isJoined = false
@@ -70,7 +71,19 @@ final class NativePTTManager: NSObject {
                 }
                 self.manager = mgr
                 print("[NativePTT] channel manager ready (active channel: \(mgr?.activeChannelUUID?.uuidString ?? "none"))")
-                if mgr?.activeChannelUUID == Self.channelUUID { self.isJoined = true; self.configureChannel() }
+                if mgr?.activeChannelUUID == Self.channelUUID {
+                    self.isJoined = true
+                    // iOS kept the Talk channel after OmniTAK closed and
+                    // relaunched it in the background. Voice doesn't run until
+                    // OmniTAK is opened, so leave instead of showing a channel
+                    // nobody can hear on. It's rejoined when voice connects.
+                    if Self.keepsRestoredChannel(appState: UIApplication.shared.applicationState) {
+                        self.configureChannel()
+                    } else {
+                        print("[NativePTT] leaving the Talk channel iOS restored in the background")
+                        self.leave()
+                    }
+                }
                 if self.pendingJoin { self.join(name: self.currentDescriptorName) }
             }
         }
@@ -103,10 +116,30 @@ final class NativePTTManager: NSObject {
         mgr.requestJoinChannel(channelUUID: Self.channelUUID, descriptor: descriptor(name))
     }
 
+    /// A channel iOS restores at launch is kept only if OmniTAK was opened.
+    /// This is asked once the channel manager is ready, well after launch,
+    /// when the app state can be trusted.
+    static func keepsRestoredChannel(appState: UIApplication.State) -> Bool {
+        appState != .background
+    }
+
     func leave() {
         pendingJoin = false
         guard let mgr = manager, isJoined else { return }
         mgr.leaveChannel(channelUUID: Self.channelUUID)
+    }
+
+    /// Give iOS a moment to confirm the leave. Used as OmniTAK quits: the
+    /// leave is a request to the system, and a process that exits before it
+    /// lands keeps its Talk channel (and the blue Talk pill) until iOS next
+    /// relaunches the app. Main thread; runs the run loop so the delegate's
+    /// answer can arrive.
+    func waitUntilLeft(timeout: TimeInterval) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while isJoined, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+        print("[NativePTT] \(isJoined ? "still in the Talk channel as OmniTAK quits" : "Talk channel left before OmniTAK quits")")
     }
 
     func updateDescriptor(name: String) {
@@ -211,6 +244,22 @@ final class NativePTTManager: NSObject {
     var hasRemoteParticipant: Bool { participantName != nil }
 }
 
+// MARK: - Join failures
+
+extension NativePTTManager {
+    /// What the voice panel says when the system Talk channel can't be joined.
+    /// Without it, a failed join was silent: PTT simply didn't work.
+    /// iOS lets one app at a time hold a Talk channel, and the channel stays
+    /// held after that app quits, so the usual cause is another push-to-talk
+    /// app (or another OmniTAK build on the same phone).
+    static func joinFailureNotice(for error: Error) -> String {
+        if (error as? PTChannelError)?.code == .channelLimitReached {
+            return "Another push-to-talk app is holding iOS's Talk channel, so X Voice can't join it. Leave the channel in that app, then come back to OmniTAK."
+        }
+        return "X Voice couldn't join iOS's Talk channel (\(error.localizedDescription)). It will try again when OmniTAK is back in front."
+    }
+}
+
 // MARK: - PTChannelManagerDelegate
 
 extension NativePTTManager: PTChannelManagerDelegate {
@@ -296,6 +345,7 @@ extension NativePTTManager: PTChannelManagerDelegate {
             guard let self = self else { return }
             print("[NativePTT] failed to join channel: \(error)")
             self.pendingJoin = true   // retry on next foreground
+            self.onJoinFailed?(error)
         }
     }
 
