@@ -528,6 +528,28 @@ final class VoicePluginTests: XCTestCase {
         XCTAssertFalse(svc.generateSelfSACoT(location: loc).contains("__xv"))
     }
 
+    /// The presence detail is set on the main thread while the position
+    /// timer's queue builds a report every second. Run both at once: under
+    /// the thread sanitizer, or with enough rounds, an unguarded dictionary
+    /// crashes here.
+    func testAPluginDetailCanChangeWhileAPositionReportIsBuilt() {
+        let svc = PositionBroadcastService.shared
+        defer { svc.setAdditionalSelfDetail(name: "__xv", xml: nil) }
+        let loc = CLLocation(latitude: 30, longitude: -97)
+        let done = expectation(description: "reports built")
+        DispatchQueue.global().async {
+            for _ in 0..<2000 {
+                let xml = svc.generateSelfSACoT(location: loc)
+                XCTAssertTrue(xml.contains("<color "), "the report is whole")
+            }
+            done.fulfill()
+        }
+        for i in 0..<2000 {
+            svc.setAdditionalSelfDetail(name: "__xv", xml: i % 2 == 0 ? "<__xv ver=\"t\" uid=\"u\(i)\" caps=\"\"/>" : nil)
+        }
+        wait(for: [done], timeout: 30)
+    }
+
     func testVoiceOffCarriesNoPresence() {
         let bridge = FakeVoiceBridge()
         let controller = VoiceController(bridge: bridge)

@@ -17,11 +17,28 @@ class PositionBroadcastService: ObservableObject {
     static let shared = PositionBroadcastService()
 
     /// Extra detail elements a plugin asks to carry on the self position
-    /// report (X Voice's `<__xv>` presence), by element name. Main thread.
-    private(set) var additionalSelfDetails: [String: String] = [:]
+    /// report (X Voice's `<__xv>` presence), by element name. A plugin sets
+    /// them on the main thread while `ppliQueue` builds a report once a
+    /// second, so both go through `additionalSelfDetailsLock`.
+    private var additionalSelfDetails: [String: String] = [:]
+    /// The elements above, joined in name order, ready to append to a report.
+    private var additionalSelfDetailXML = ""
+    private let additionalSelfDetailsLock = NSLock()
 
     func setAdditionalSelfDetail(name: String, xml: String?) {
+        additionalSelfDetailsLock.lock()
+        defer { additionalSelfDetailsLock.unlock() }
         if let xml = xml, !xml.isEmpty { additionalSelfDetails[name] = xml } else { additionalSelfDetails[name] = nil }
+        additionalSelfDetailXML = additionalSelfDetails.keys.sorted()
+            .compactMap { additionalSelfDetails[$0] }
+            .map { "\n        " + $0 }.joined()
+    }
+
+    /// What plugins have asked to add to the self position report. Safe from any thread.
+    private func additionalSelfDetailSnapshot() -> String {
+        additionalSelfDetailsLock.lock()
+        defer { additionalSelfDetailsLock.unlock() }
+        return additionalSelfDetailXML
     }
 
     /// The CoT type of the operator's own position report (friendly ground unit combat). An Emergency
@@ -397,8 +414,7 @@ class PositionBroadcastService: ObservableObject {
                 <uid Droid="\(userCallsign.xmlEscaped)"/>
                 <usericon iconsetpath="COT_MAPPING_2525B/a-f/a-f-G-U-C"/>
                 <color argb="\(colorARGB)"/>
-        """ + additionalSelfDetails.keys.sorted().compactMap { additionalSelfDetails[$0] }
-            .map { "\n        " + $0 }.joined()
+        """ + additionalSelfDetailSnapshot()
 
         // CoT type: a-f-G-U-C (friendly ground unit combat)
         return CoTXMLBuilder.buildEvent(
