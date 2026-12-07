@@ -570,7 +570,7 @@ final class EnrollmentSavedHostTests: XCTestCase {
 
     // MARK: the saved server
 
-    func testSavedServerCarriesTheParsedHost() {
+    func testSavedServerCarriesTheParsedHost() throws {
         let typed = [
             ("http://192.168.1.10:8446", "192.168.1.10"),
             ("https://tak.example.com/prefix", "tak.example.com"),
@@ -578,7 +578,7 @@ final class EnrollmentSavedHostTests: XCTestCase {
             ("tak.example.com", "tak.example.com"),
         ]
         for (raw, expected) in typed {
-            let server = config(raw).makeServer()
+            let server = try config(raw).makeServer()
             XCTAssertEqual(server.host, expected, "saved host for '\(raw)'")
             XCTAssertEqual(server.name, "TAK Server (\(expected))", "display name for '\(raw)'")
             for bad in ["://", "/", ":"] {
@@ -587,20 +587,20 @@ final class EnrollmentSavedHostTests: XCTestCase {
         }
     }
 
-    func testSavedServerKeepsTheStreamingPortAndProtocol() {
-        let tls = config("http://192.168.1.10:8446", streamingPort: 8089).makeServer()
+    func testSavedServerKeepsTheStreamingPortAndProtocol() throws {
+        let tls = try config("http://192.168.1.10:8446", streamingPort: 8089).makeServer()
         XCTAssertEqual(tls.port, 8089, "the streaming port comes from the Streaming Port field, not the typed enrollment port")
         XCTAssertEqual(tls.protocolType, "ssl")
         XCTAssertTrue(tls.useTLS)
 
-        let plain = config("tak.example.com", useSSL: false, streamingPort: 8087).makeServer()
+        let plain = try config("tak.example.com", useSSL: false, streamingPort: 8087).makeServer()
         XCTAssertEqual(plain.port, 8087)
         XCTAssertEqual(plain.protocolType, "tcp")
         XCTAssertFalse(plain.useTLS)
     }
 
-    func testSavedServerCertificateNamesPointAtTheNewAlias() {
-        let server = config("https://tak.example.com/prefix").makeServer()
+    func testSavedServerCertificateNamesPointAtTheNewAlias() throws {
+        let server = try config("https://tak.example.com/prefix").makeServer()
         XCTAssertEqual(server.certificateName, "omnitak-cert-tak.example.com")
         XCTAssertEqual(server.caCertificateName, "omnitak-cert-tak.example.com-ca")
         XCTAssertEqual(server.certificatePassword, "omnitak")

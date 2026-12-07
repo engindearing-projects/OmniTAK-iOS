@@ -432,18 +432,26 @@ class DeepLinkHandler: ObservableObject {
     private func processSimpleConnect(_ connect: ConnectDeepLink) {
         print("[DeepLink] Simple connect: \(connect.host):\(connect.port) via \(connect.protocolType)")
 
+        // A link can say any number, and UInt16(_:) traps on one that is not a
+        // port (port=70000). Refuse it before a record is built (#177).
+        guard let port = TAKPort.validated(connect.port) else {
+            lastError = "Invalid link: \(TAKPort.rejection(connect.port))"
+            print("[DeepLink] Simple connect refused: \(TAKPort.rejection(connect.port))")
+            return
+        }
+
         isProcessing = true
         lastError = nil
 
         // Create server config
-        let serverName = connect.name ?? "\(connect.host):\(connect.port)"
+        let serverName = connect.name ?? "\(connect.host):\(port)"
         let useTLS = connect.protocolType == "ssl" || connect.protocolType == "tls"
 
         let server = TAKServer(
             id: UUID(),
             name: serverName,
             host: connect.host,
-            port: UInt16(connect.port),
+            port: port,
             protocolType: connect.protocolType,
             useTLS: useTLS,
             isDefault: false,

@@ -36,7 +36,11 @@ final class MAVLinkConnection {
     func connect(host: String, port: Int) {
         disconnect()
         let nwHost = NWEndpoint.Host(host)
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+        // The Connect form's port field can hold any number, and UInt16(_:)
+        // traps on one that is not a port (70000, -1) before this guard could
+        // refuse it. TAKPort answers nil instead (#177).
+        guard let validPort = TAKPort.validated(port),
+              let nwPort = NWEndpoint.Port(rawValue: validPort) else {
             onStateChange?(.failed(.posix(.EINVAL)))
             return
         }
