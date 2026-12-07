@@ -650,17 +650,32 @@ final class VoicePluginTests: XCTestCase {
         XCTAssertFalse(VoiceController.dropsPlayback(slot: 1, session: 20, slotsShareAudio: false, sessionBySlot: [1: 10]))
     }
 
-    /// Voice starts at launch only when OmniTAK was opened. A background
-    /// launch (iOS restoring the Talk channel after the app was closed, a
-    /// location or Bluetooth event) keeps voice off, and the restored Talk
-    /// channel is left.
+    /// Voice starts only in an active app. A background launch (iOS
+    /// restoring the Talk channel after the app was closed, a location or
+    /// Bluetooth event) keeps voice off, and the restored Talk channel is left.
     func testVoiceAndTheRestoredTalkChannelWaitForOmniTAKToBeOpened() {
-        XCTAssertTrue(VoiceController.startsVoiceAtLaunch(appState: .active))
-        XCTAssertTrue(VoiceController.startsVoiceAtLaunch(appState: .inactive),
-                      "a normal launch is still inactive while it finishes launching")
-        XCTAssertFalse(VoiceController.startsVoiceAtLaunch(appState: .background))
+        XCTAssertTrue(VoiceController.startsVoiceNow(appState: .active))
+        XCTAssertFalse(VoiceController.startsVoiceNow(appState: .inactive),
+                       "a launch that is still inactive waits to become active")
+        XCTAssertFalse(VoiceController.startsVoiceNow(appState: .background))
         XCTAssertTrue(NativePTTManager.keepsRestoredChannel(appState: .inactive))
         XCTAssertFalse(NativePTTManager.keepsRestoredChannel(appState: .background))
+    }
+
+    /// A normal launch is inactive while it finishes, then becomes active.
+    func testANormalLaunchStartsVoiceWhenOmniTAKBecomesActive() {
+        let bridge = FakeVoiceBridge()   // the controller holds it weakly
+        let controller = VoiceController(bridge: bridge)
+        controller.startWhenInForeground(appState: .inactive)
+        XCTAssertEqual(controller.slots[0].state, .off)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(controller.slots[0].state, .noServer, "voice starts once OmniTAK is active")
+
+        let second = VoiceController(bridge: bridge)
+        second.startWhenInForeground(appState: .active)
+        XCTAssertFalse(second.startWhenActive)
+        XCTAssertEqual(second.slots[0].state, .noServer, "switching the plugin on in an open app starts voice at once")
+        withExtendedLifetime(bridge) {}
     }
 
     func testABackgroundLaunchStartsVoiceOnlyOnceOmniTAKIsOpened() {

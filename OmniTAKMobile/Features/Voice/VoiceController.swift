@@ -197,27 +197,34 @@ final class VoiceController: ObservableObject {
             guard self.started else { return }
             print("[Voice] OmniTAK is quitting — leaving voice and the Talk channel")
             self.stop()
+            self.nativePTT.waitUntilLeft(timeout: 2)
         })
     }
 
     /// Voice is held back until OmniTAK is opened (see startWhenInForeground).
     private(set) var startWhenActive = false
 
-    /// Start voice at plugin activation, unless iOS launched OmniTAK in the
-    /// background (after it was closed: to restore the Talk channel, for a
-    /// location update, a Bluetooth event…). Then voice waits until the
-    /// operator opens OmniTAK, so closing the app keeps it off.
+    /// Start voice only while OmniTAK is open and active. At launch that is
+    /// not yet so: a normal launch is still inactive, and voice starts when
+    /// it becomes active. iOS also launches OmniTAK in the background (after
+    /// it was closed: to restore the Talk channel, for a location update, a
+    /// Bluetooth event…), and then voice waits until the operator opens it,
+    /// so closing the app keeps it off.
     func startWhenInForeground(appState: UIApplication.State) {
-        guard Self.startsVoiceAtLaunch(appState: appState) else {
+        guard Self.startsVoiceNow(appState: appState) else {
             startWhenActive = true
-            print("[Voice] OmniTAK launched in the background — voice waits until it is opened")
+            print("[Voice] OmniTAK isn't open yet (state \(appState.rawValue)) — voice waits until it is")
             return
         }
+        startWhenActive = false
         start()
     }
 
-    static func startsVoiceAtLaunch(appState: UIApplication.State) -> Bool {
-        appState != .background
+    /// Only an active app starts voice. `.inactive` waits too: it is what a
+    /// normal launch reports until it becomes active, and UIKit can report
+    /// it early in a background launch as well.
+    static func startsVoiceNow(appState: UIApplication.State) -> Bool {
+        appState == .active
     }
 
     deinit { lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) } }
@@ -669,6 +676,7 @@ final class VoiceController: ObservableObject {
     func stop() {
         cancelSwap()
         started = false
+        startWhenActive = false
         if burstSlot != nil { endTX() }
         held = [1: [], 2: []]
         clients[2]?.stop(); clients[1]?.stop()   // slot 2 first, like Android

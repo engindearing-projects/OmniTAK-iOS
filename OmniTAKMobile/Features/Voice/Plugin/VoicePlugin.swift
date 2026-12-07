@@ -37,7 +37,14 @@ final class VoicePlugin: OmniTAKPlugin {
         host.registerRadialAction(Self.radialItem) { _ in
             NotificationCenter.default.post(name: .openVoicePanel, object: nil)
         }
-        c.startWhenInForeground(appState: UIApplication.shared.applicationState)
+        // Plugins are activated while the app is still being set up, before
+        // UIKit reports whether this is a background launch, so decide on the
+        // next main-queue turn. A launch into the foreground then starts
+        // voice when it becomes active.
+        DispatchQueue.main.async { [weak self, weak c] in
+            guard let self = self, let c = c, self.controller === c else { return }
+            c.startWhenInForeground(appState: UIApplication.shared.applicationState)
+        }
     }
 
     /// The map long-press menu entry that opens the X Voice panel.

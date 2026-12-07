@@ -116,16 +116,30 @@ final class NativePTTManager: NSObject {
         mgr.requestJoinChannel(channelUUID: Self.channelUUID, descriptor: descriptor(name))
     }
 
-    /// A channel iOS restores at launch is kept only if OmniTAK was opened,
-    /// matching VoiceController.startsVoiceAtLaunch.
+    /// A channel iOS restores at launch is kept only if OmniTAK was opened.
+    /// This is asked once the channel manager is ready, well after launch,
+    /// when the app state can be trusted.
     static func keepsRestoredChannel(appState: UIApplication.State) -> Bool {
-        VoiceController.startsVoiceAtLaunch(appState: appState)
+        appState != .background
     }
 
     func leave() {
         pendingJoin = false
         guard let mgr = manager, isJoined else { return }
         mgr.leaveChannel(channelUUID: Self.channelUUID)
+    }
+
+    /// Give iOS a moment to confirm the leave. Used as OmniTAK quits: the
+    /// leave is a request to the system, and a process that exits before it
+    /// lands keeps its Talk channel (and the blue Talk pill) until iOS next
+    /// relaunches the app. Main thread; runs the run loop so the delegate's
+    /// answer can arrive.
+    func waitUntilLeft(timeout: TimeInterval) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while isJoined, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+        print("[NativePTT] \(isJoined ? "still in the Talk channel as OmniTAK quits" : "Talk channel left before OmniTAK quits")")
     }
 
     func updateDescriptor(name: String) {
