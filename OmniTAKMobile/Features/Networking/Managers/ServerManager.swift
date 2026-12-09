@@ -246,6 +246,11 @@ class ServerManager: ObservableObject {
         return server.withoutSecrets
     }
 
+    /// The servers whose passwords could not be read when the list was loaded and have not
+    /// been given again since. What is in memory for them says nothing about what is stored,
+    /// so nothing may be decided from it (see CertificateStorageMigration).
+    var serversWhosePasswordsWereNotRead: Set<UUID> { secretsNotRead }
+
     /// A data package import used to leave the two certificate passwords of the last package in
     /// the preferences. Nothing writes them any more; this removes what is still there.
     private func forgetImportPasswords() {

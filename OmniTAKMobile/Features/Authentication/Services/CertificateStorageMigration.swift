@@ -173,6 +173,7 @@ enum CertificateStorageMigration {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let report = run(documents: documents,
                          servers: ServerManager.shared.servers,
+                         passwordsNotRead: ServerManager.shared.serversWhosePasswordsWereNotRead,
                          vault: CertificateManager.shared)
         let removed = report.removedCertificateFiles.count
         let moved = report.movedIntoKeychain.count
@@ -184,15 +185,23 @@ enum CertificateStorageMigration {
 
     /// One run over a Documents folder. The caller has made sure that saved data can be read:
     /// `servers` is taken to be the whole list, and a file that none of them names is removed.
+    ///
+    /// `passwordsNotRead` names the servers whose passwords the keychain would not give when
+    /// the list was loaded. Such a server has no password in memory, which says nothing about
+    /// the one that is stored for it, so a file that only its password could open is left for
+    /// the next run.
     @discardableResult
     static func run(documents: URL,
                     servers: [TAKServer],
+                    passwordsNotRead: Set<UUID> = [],
                     vault: CertificateVault,
                     fileManager: FileManager = .default) -> Report {
         var report = Report()
         report.storeIsReadableAfterFirstUnlock = vault.makeStoredItemsReadableAfterFirstUnlock()
-        moveCertificateFiles(in: documents, servers: servers, vault: vault, fileManager: fileManager, report: &report)
-        cleanStoredPackages(in: documents, servers: servers, vault: vault, fileManager: fileManager, report: &report)
+        moveCertificateFiles(in: documents, servers: servers, passwordsNotRead: passwordsNotRead,
+                             vault: vault, fileManager: fileManager, report: &report)
+        cleanStoredPackages(in: documents, servers: servers, passwordsNotRead: passwordsNotRead,
+                            vault: vault, fileManager: fileManager, report: &report)
         return report
     }
 
@@ -213,6 +222,7 @@ enum CertificateStorageMigration {
 
     private static func moveCertificateFiles(in documents: URL,
                                              servers: [TAKServer],
+                                             passwordsNotRead: Set<UUID>,
                                              vault: CertificateVault,
                                              fileManager: FileManager,
                                              report: inout Report) {
@@ -224,7 +234,8 @@ enum CertificateStorageMigration {
         for file in entries where file.pathExtension.lowercased() == "p12" {
             let fileName = file.lastPathComponent
             let name = file.deletingPathExtension().lastPathComponent
-            let fate = enrolledCertificateFate(of: file, named: name, servers: servers, vault: vault)
+            let fate = enrolledCertificateFate(of: file, named: name, servers: servers,
+                                               passwordsNotRead: passwordsNotRead, vault: vault)
             if carryOut(fate, on: file, called: fileName, fileManager: fileManager, report: &report) {
                 report.removedCertificateFiles.append(fileName)
             }
@@ -263,6 +274,7 @@ enum CertificateStorageMigration {
     private static func enrolledCertificateFate(of file: URL,
                                                 named name: String,
                                                 servers: [TAKServer],
+                                                passwordsNotRead: Set<UUID>,
                                                 vault: CertificateVault) -> Fate {
         switch vault.storedState(ofCertificateNamed: name) {
         case .loadable:
@@ -293,7 +305,8 @@ enum CertificateStorageMigration {
         // The file is all there is of a certificate a saved server uses, as on a phone restored
         // from a backup that did not carry the keychain. Into the keychain first, then it goes.
         guard let data = try? Data(contentsOf: file) else { return .wait }
-        return storing(data, passwords: users.map { $0.certificatePassword ?? "" }) { password in
+        return storing(data, passwords: users.map { $0.certificatePassword ?? "" },
+                       aPasswordWasNotRead: users.contains { passwordsNotRead.contains($0.id) }) { password in
             try vault.saveCertificate(name: name,
                                       serverURL: "https://\(server.host)",
                                       username: "enrolled-user",
@@ -305,7 +318,12 @@ enum CertificateStorageMigration {
     /// Tries each saved password once. Stored with one of them: the file can go. No password
     /// opens it: no connection could have used it either, so it goes too. The keychain refuses
     /// it: nothing is lost by trying again at the next run.
-    private static func storing(_ data: Data, passwords: [String], with store: (String) throws -> Void) -> Fate {
+    ///
+    /// `aPasswordWasNotRead`: a server that names the file has passwords the keychain would not
+    /// give when the list was loaded. Then "no password opens it" is not known, because the one
+    /// that does may be the one that was not read, and the file waits for the next run.
+    private static func storing(_ data: Data, passwords: [String], aPasswordWasNotRead: Bool,
+                                with store: (String) throws -> Void) -> Fate {
         var tried: Set<String> = []
         for password in passwords where tried.insert(password).inserted {
             do {
@@ -317,7 +335,7 @@ enum CertificateStorageMigration {
                 return .wait
             }
         }
-        return .remove(movedIntoKeychain: false)
+        return aPasswordWasNotRead ? .wait : .remove(movedIntoKeychain: false)
     }
 
     // MARK: Documents/DataPackages
@@ -333,6 +351,7 @@ enum CertificateStorageMigration {
     /// any folder that is not a stored package.
     private static func cleanStoredPackages(in documents: URL,
                                             servers: [TAKServer],
+                                            passwordsNotRead: Set<UUID>,
                                             vault: CertificateVault,
                                             fileManager: FileManager,
                                             report: inout Report) {
@@ -348,7 +367,8 @@ enum CertificateStorageMigration {
             if let files = try? fileManager.contentsOfDirectory(at: certificates, includingPropertiesForKeys: nil) {
                 for file in files {
                     let name = "\(folder.lastPathComponent)/certs/\(file.lastPathComponent)"
-                    let fate = packageCertificateFate(of: file, servers: servers, vault: vault)
+                    let fate = packageCertificateFate(of: file, servers: servers,
+                                                      passwordsNotRead: passwordsNotRead, vault: vault)
                     if carryOut(fate, on: file, called: name, fileManager: fileManager, report: &report) {
                         report.removedPackageItems += 1
                     }
@@ -373,7 +393,8 @@ enum CertificateStorageMigration {
 
     /// A certificate file kept with a stored package. A connection never read these: a package's
     /// client certificate is loaded from the keychain identity under the file's base name.
-    private static func packageCertificateFate(of file: URL, servers: [TAKServer], vault: CertificateVault) -> Fate {
+    private static func packageCertificateFate(of file: URL, servers: [TAKServer],
+                                               passwordsNotRead: Set<UUID>, vault: CertificateVault) -> Fate {
         // .pem, .crt and .cer hold certificates and no key.
         guard ["p12", "pfx"].contains(file.pathExtension.lowercased()) else {
             return .remove(movedIntoKeychain: false)
@@ -388,7 +409,8 @@ enum CertificateStorageMigration {
         // A saved server names it and the keychain has no such identity: a phone restored from
         // a backup that did not carry the keychain. This file is then all there is of it.
         guard let data = try? Data(contentsOf: file) else { return .wait }
-        return storing(data, passwords: users.map { $0.certificatePassword ?? "" }) { password in
+        return storing(data, passwords: users.map { $0.certificatePassword ?? "" },
+                       aPasswordWasNotRead: users.contains { passwordsNotRead.contains($0.id) }) { password in
             try vault.storeIdentity(fromP12: data, password: password, label: label)
         }
     }

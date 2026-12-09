@@ -475,8 +475,8 @@ final class CertificateStorageMigrationTests: XCTestCase {
         FileManager.default.fileExists(atPath: documents.appendingPathComponent(relativePath).path)
     }
 
-    private func migrate(servers: [TAKServer] = []) -> CertificateStorageMigration.Report {
-        CertificateStorageMigration.run(documents: documents, servers: servers, vault: vault)
+    private func migrate(servers: [TAKServer] = [], passwordsNotRead: Set<UUID> = []) -> CertificateStorageMigration.Report {
+        CertificateStorageMigration.run(documents: documents, servers: servers, passwordsNotRead: passwordsNotRead, vault: vault)
     }
 
     // MARK: Documents/Certificates
@@ -634,6 +634,47 @@ final class CertificateStorageMigrationTests: XCTestCase {
         XCTAssertFalse(report.isComplete)
     }
 
+    /// The keychain would not give this server's passwords when the list was loaded, so there
+    /// is none in memory for it. That is not "no saved password opens the file": the one that
+    /// does may be the one that could not be read.
+    func testAFileWaitsWhenItsServersPasswordsCouldNotBeRead() throws {
+        try write("Certificates/tak-a.p12")
+        let server = testServer(using: "tak-a", password: nil)
+
+        let report = migrate(servers: [server], passwordsNotRead: [server.id])
+
+        XCTAssertTrue(exists("Certificates/tak-a.p12"),
+                      "a certificate that was only in a file was removed while its server's passwords could not be read")
+        XCTAssertEqual(vault.saves, [])
+        XCTAssertEqual(report.waiting, ["tak-a.p12"])
+        XCTAssertFalse(report.isComplete)
+    }
+
+    /// Two servers name the file. One has passwords that could not be read; the other's opens it.
+    func testAFileAnotherServersPasswordOpensDoesNotWait() throws {
+        try write("Certificates/tak-a.p12")
+        let notRead = testServer(using: "tak-a", password: nil)
+        let known = testServer(using: "tak-a", password: "right", host: "second.example")
+
+        let report = migrate(servers: [notRead, known], passwordsNotRead: [notRead.id])
+
+        XCTAssertEqual(vault.saves.map(\.name), ["tak-a"])
+        XCTAssertFalse(exists("Certificates/tak-a.p12"))
+        XCTAssertEqual(report.waiting, [])
+        XCTAssertTrue(report.isComplete)
+    }
+
+    /// Passwords that could not be read for some other server do not hold this file up.
+    func testAFileNoSavedPasswordOpensIsStillRemovedWhenAnotherServersPasswordsCouldNotBeRead() throws {
+        try write("Certificates/tak-a.p12")
+        let other = testServer(using: "something-else", password: nil, host: "other.example")
+
+        let report = migrate(servers: [testServer(using: "tak-a", password: "wrong"), other], passwordsNotRead: [other.id])
+
+        XCTAssertFalse(exists("Certificates/tak-a.p12"))
+        XCTAssertTrue(report.isComplete)
+    }
+
     func testOtherFilesInTheFolderAreLeftAlone() throws {
         try write("Certificates/tak-gone.p12")
         try write("Certificates/notes.txt")
@@ -731,6 +772,22 @@ final class CertificateStorageMigrationTests: XCTestCase {
         // The password a later run needs is the one saved with the server, so these still go.
         XCTAssertFalse(exists("\(package)/configs"))
         XCTAssertFalse(exists("\(package)/originalzip"))
+    }
+
+    func testAPackageCertificateWaitsWhenItsServersPasswordsCouldNotBeRead() throws {
+        try write("\(package)/certs/user.p12")
+        try write("\(package)/configs/server.pref")
+        let server = testServer(using: "user", password: nil)
+
+        let report = migrate(servers: [server], passwordsNotRead: [server.id])
+
+        XCTAssertTrue(exists("\(package)/certs/user.p12"),
+                      "a certificate that was only in a file was removed while its server's passwords could not be read")
+        XCTAssertEqual(vault.storedIdentities, [])
+        XCTAssertEqual(report.waiting, ["11111111-1111-1111-1111-111111111111/certs/user.p12"])
+        XCTAssertFalse(report.isComplete)
+        // The password is the one stored for the server, so the package's own copy of it still goes.
+        XCTAssertFalse(exists("\(package)/configs"))
     }
 
     /// Documents is the user's folder too. Only what an earlier build stored is removed.

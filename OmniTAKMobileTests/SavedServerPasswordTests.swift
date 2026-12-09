@@ -188,6 +188,25 @@ final class SavedServerPasswordTests: XCTestCase {
         XCTAssertEqual(store.stored[saved.id], kept, "passwords that could not be read were removed by a save")
     }
 
+    /// The launch cleanup asks this before it decides that no saved password opens a
+    /// certificate file: for such a server, what is in memory says nothing about what is stored.
+    func testTheManagerSaysWhosePasswordsCouldNotBeRead() {
+        let store = FakeSecretStore()
+        let saved = ServerManager(defaults: defaults, secrets: store).addServer(server())
+        XCTAssertEqual(ServerManager(defaults: defaults, secrets: store).serversWhosePasswordsWereNotRead, [])
+        store.isUnreadable = true
+
+        let manager = ServerManager(defaults: defaults, secrets: store)
+        XCTAssertEqual(manager.serversWhosePasswordsWereNotRead, [saved.id])
+
+        // Given again by the operator: what is in memory is the truth once more.
+        store.isUnreadable = false
+        var edited = manager.servers[0]
+        edited.certificatePassword = certificatePassword
+        manager.updateServer(edited)
+        XCTAssertEqual(manager.serversWhosePasswordsWereNotRead, [])
+    }
+
     /// A manager that a test gives preferences of its own keeps passwords in memory, so the
     /// other suites never write to the simulator's keychain.
     func testAManagerWithItsOwnPreferencesLeavesTheKeychainAlone() {
