@@ -38,7 +38,7 @@ class KMZHandler {
 
     /// Extract KML data from KMZ data
     static func extractKML(from kmzData: Data) throws -> (kmlData: Data, resources: [String: Data]) {
-        guard let archive = ZipArchive(data: kmzData) else {
+        guard let archive = ZipArchive(data: kmzData), archive.rejectedEntryNames.isEmpty else {
             throw KMZError.invalidKMZ
         }
 
@@ -73,13 +73,25 @@ class KMZHandler {
     /// Save extracted resources to documents directory
     static func saveResources(_ resources: [String: Data], forKML kmlName: String) throws -> URL {
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let kmlResourceDir = documentsPath.appendingPathComponent("KMLResources/\(kmlName)")
+        // The folder is named after the overlay, and each resource after its entry in the
+        // KMZ. Every place is worked out, and checked to be under that folder, before anything
+        // is written.
+        guard ContainedPath.isSingleName(kmlName) else {
+            throw KMZError.fileAccessError("\(kmlName) cannot be used as a folder name")
+        }
+        let kmlResourceDir = documentsPath.appendingPathComponent("KMLResources").appendingPathComponent(kmlName)
+        var places: [(url: URL, data: Data)] = []
+        for (fileName, data) in resources {
+            guard let fileURL = ContainedPath.url(for: fileName, in: kmlResourceDir) else {
+                throw KMZError.fileAccessError("\(fileName) points outside the overlay's folder")
+            }
+            places.append((fileURL, data))
+        }
 
         try FileManager.default.createDirectory(at: kmlResourceDir, withIntermediateDirectories: true)
 
-        for (fileName, data) in resources {
-            let fileURL = kmlResourceDir.appendingPathComponent(fileName)
-            try data.write(to: fileURL)
+        for place in places {
+            try place.data.write(to: place.url)
         }
 
         return kmlResourceDir
@@ -105,9 +117,14 @@ class ZipArchive {
     }
 
     let entries: [Entry]
+    /// Names of entries that were left out because they point outside the archive ("../x",
+    /// an absolute path). An archive with any is not an ordinary one: callers that unpack to
+    /// disk refuse it.
+    let rejectedEntryNames: [String]
 
     init?(data: Data) {
         var extractedEntries: [Entry] = []
+        var rejected: [String] = []
         let bytes = [UInt8](data)
 
         print("🗜️ ZipArchive: Parsing \(data.count) bytes")
@@ -130,6 +147,10 @@ class ZipArchive {
             }
             if centralEntry.fileName.hasPrefix("__MACOSX/") || centralEntry.fileName.contains("/._") {
                 print("🗜️ ZipArchive: Skipping macOS metadata '\(centralEntry.fileName)'")
+                continue
+            }
+            guard ContainedPath.isSafe(centralEntry.fileName) else {
+                rejected.append(centralEntry.fileName)
                 continue
             }
 
@@ -192,6 +213,7 @@ class ZipArchive {
         print("🗜️ ZipArchive: Extracted \(extractedEntries.count) entries")
         guard !extractedEntries.isEmpty else { return nil }
         self.entries = extractedEntries
+        self.rejectedEntryNames = rejected
     }
 
     /// Parse the central directory to get accurate file sizes

@@ -171,6 +171,7 @@
 		409D7589A76E63D323F8F8FC /* PointMarkerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84F4DD664BBA1341CE945E50 /* PointMarkerModels.swift */; };
 		40BF731A8AEC6898ECF72D6E /* UASManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF6C46A0E3F79DB84E2969DE /* UASManager.swift */; };
 		40D04307B87189E2E4A15118 /* KMZHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1103C5349FE3EE31708711A /* KMZHandler.swift */; };
+		6D0FE356BA6BD80EF330E74E /* ContainedPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FAD0D1330EE34D2FA553952 /* ContainedPath.swift */; };
 		42B40E22FFA4AE412996AE66 /* ToolbarAddPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CE9342858430C8B11A6138F /* ToolbarAddPalette.swift */; };
 		42DCF526B899E93E4340934B /* ADSBStatusOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5821A1F45BE3F2985B6BAB51 /* ADSBStatusOverlay.swift */; };
 		455571E4BBCEB4E0EA1AF5B1 /* MeshFramework.swift in Sources */ = {isa = PBXBuildFile; fileRef = 771357A62E95D5EECDB9E041 /* MeshFramework.swift */; };
@@ -487,6 +488,7 @@
 		3FDD0BB2E81D8C83AACC1C78 /* EnrollLinkCallsignTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F81D201095DB3DE1E460ED04 /* EnrollLinkCallsignTests.swift */; };
 		EC197CA73D66C1E9FA718BE2 /* CertificateFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE35DE4FB099DA2954DD469C /* CertificateFixtures.swift */; };
 		D603BC419ED6124888996D14 /* CertificateStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E2A13837CD86FA5C958153 /* CertificateStorageTests.swift */; };
+		8F2EF0F79F419911404DA9DD /* ArchiveEntryPathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C3CFB63FB39B960F07F0B61 /* ArchiveEntryPathTests.swift */; };
 		F02F379EF9D5597ECAF8CC2A /* TrackRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E2C570CC1F6DF0DE16113B /* TrackRecordingService.swift */; };
 		F0E033E86D4581BC51199924 /* SFGPUCI----.svg in Resources */ = {isa = PBXBuildFile; fileRef = B10EBDD09B119246F57296CE /* SFGPUCI----.svg */; };
 		F1616235E85E01487D67D21C /* SFGPUCA----.svg in Resources */ = {isa = PBXBuildFile; fileRef = 40210ECC988A417364D71247 /* SFGPUCA----.svg */; };
@@ -796,6 +798,7 @@
 		F81D201095DB3DE1E460ED04 /* EnrollLinkCallsignTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = EnrollLinkCallsignTests.swift; path = OmniTAKMobileTests/EnrollLinkCallsignTests.swift; sourceTree = "<group>"; };
 		CE35DE4FB099DA2954DD469C /* CertificateFixtures.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CertificateFixtures.swift; path = OmniTAKMobileTests/CertificateFixtures.swift; sourceTree = "<group>"; };
 		66E2A13837CD86FA5C958153 /* CertificateStorageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CertificateStorageTests.swift; path = OmniTAKMobileTests/CertificateStorageTests.swift; sourceTree = "<group>"; };
+		2C3CFB63FB39B960F07F0B61 /* ArchiveEntryPathTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ArchiveEntryPathTests.swift; path = OmniTAKMobileTests/ArchiveEntryPathTests.swift; sourceTree = "<group>"; };
 		8B550057AC0D0462051CA0B5 /* RoutePlanningService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RoutePlanningService.swift; path = OmniTAKMobile/Features/Navigation/Services/RoutePlanningService.swift; sourceTree = "<group>"; };
 		8BDF5ED16742882F42B9896D /* SUGPUSM----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUGPUSM----.svg"; sourceTree = "<group>"; };
 		8C519123F2BD19CC900B7DE5 /* MeshRoleSplitTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MeshRoleSplitTests.swift; path = OmniTAKMobileTests/MeshRoleSplitTests.swift; sourceTree = "<group>"; };
@@ -974,6 +977,7 @@
 		CF000005A000000000000001 /* ConfigProfileTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ConfigProfileTests.swift; path = OmniTAKMobileTests/ConfigProfileTests.swift; sourceTree = "<group>"; };
 		CF88DFDFB03BF594EB88178A /* LassoSelectionPill.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LassoSelectionPill.swift; path = OmniTAKMobile/Features/Drawing/Views/LassoSelectionPill.swift; sourceTree = "<group>"; };
 		D1103C5349FE3EE31708711A /* KMZHandler.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = KMZHandler.swift; path = OmniTAKMobile/Utilities/Parsers/KMZHandler.swift; sourceTree = "<group>"; };
+		0FAD0D1330EE34D2FA553952 /* ContainedPath.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ContainedPath.swift; path = OmniTAKMobile/Utilities/Parsers/ContainedPath.swift; sourceTree = "<group>"; };
 		D177EF1E8B82D4771CC765F1 /* SUSPN------.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUSPN------.svg"; sourceTree = "<group>"; };
 		D1F628D2ABD2498188D0EACD /* KMLOverlayManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = KMLOverlayManager.swift; path = OmniTAKMobile/Utilities/Integration/KMLOverlayManager.swift; sourceTree = "<group>"; };
 		D34215C77B2CE923B04AF0F5 /* TAKPacketCodecTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TAKPacketCodecTests.swift; path = OmniTAKMobileTests/TAKPacketCodecTests.swift; sourceTree = "<group>"; };
@@ -1372,6 +1376,7 @@
 				F81D201095DB3DE1E460ED04 /* EnrollLinkCallsignTests.swift */,
 				CE35DE4FB099DA2954DD469C /* CertificateFixtures.swift */,
 				66E2A13837CD86FA5C958153 /* CertificateStorageTests.swift */,
+				2C3CFB63FB39B960F07F0B61 /* ArchiveEntryPathTests.swift */,
 				C54003C6B604F6DFB40F5E3B /* MarkerLabelRenderTests.swift */,
 				3B5B550BBD589DDD369963BA /* LabelSizeTests.swift */,
 				DAA8718C75A43D1BA2A649D3 /* StatusStripStyleTests.swift */,
@@ -1804,6 +1809,7 @@
 			children = (
 				F59B3E277182EDF891B3ECAD /* KMLParser.swift */,
 				D1103C5349FE3EE31708711A /* KMZHandler.swift */,
+				0FAD0D1330EE34D2FA553952 /* ContainedPath.swift */,
 			);
 			name = Parsers;
 			sourceTree = "<group>";
@@ -3195,6 +3201,7 @@
 				3FDD0BB2E81D8C83AACC1C78 /* EnrollLinkCallsignTests.swift in Sources */,
 				EC197CA73D66C1E9FA718BE2 /* CertificateFixtures.swift in Sources */,
 				D603BC419ED6124888996D14 /* CertificateStorageTests.swift in Sources */,
+				8F2EF0F79F419911404DA9DD /* ArchiveEntryPathTests.swift in Sources */,
 				189AC7BB7CDBC52621F181A3 /* MarkerLabelRenderTests.swift in Sources */,
 				DB1D6F2A266A299AFAD3AF37 /* LabelSizeTests.swift in Sources */,
 				30239321C1DC516AB84C66A5 /* StatusStripStyleTests.swift in Sources */,
@@ -3400,6 +3407,7 @@
 				DA570B3A75475DF16DA4E252 /* NetworkMonitor.swift in Sources */,
 				627C1AF9B1833EE7F5CAFF95 /* KMLParser.swift in Sources */,
 				40D04307B87189E2E4A15118 /* KMZHandler.swift in Sources */,
+				6D0FE356BA6BD80EF330E74E /* ContainedPath.swift in Sources */,
 				949B46268C25A2AABBC332A4 /* SimpleEnrollView.swift in Sources */,
 				6AB2406C2D21637386B8FE1D /* CSREnrollmentService.swift in Sources */,
 				C5531F2B04C6EA133FDDF3E6 /* CSRGenerator.swift in Sources */,

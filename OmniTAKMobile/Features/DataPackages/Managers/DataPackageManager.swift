@@ -250,6 +250,12 @@ class DataPackageManager: ObservableObject {
 
         print("📦 Extracting ZIP archive with \(archive.entries.count) entries")
 
+        // A package that names a file outside itself ("../x", an absolute path) is refused
+        // whole, before anything is written.
+        if let outside = archive.rejectedEntryNames.first {
+            throw DataPackageError.extractionFailed("the package names a file outside itself (\(outside))")
+        }
+
         // Extract each entry
         for entry in archive.entries {
             // Skip macOS resource fork files
@@ -257,7 +263,9 @@ class DataPackageManager: ObservableObject {
                 continue
             }
 
-            let entryURL = destination.appendingPathComponent(entry.fileName)
+            guard let entryURL = ContainedPath.url(for: entry.fileName, in: destination) else {
+                throw DataPackageError.extractionFailed("the package names a file outside itself (\(entry.fileName))")
+            }
 
             // Create parent directories if needed
             let parentDir = entryURL.deletingLastPathComponent()
