@@ -23,12 +23,24 @@ class DataPackageManager: ObservableObject {
     private let packagesDirectory: URL
     private let packagesMetadataFile: URL
     private let extractionDirectory: URL
+    /// Hands a package that holds server files (certificates, preference files) to the import
+    /// that puts the certificates in the keychain and saves the server.
+    private let importServerFiles: (URL) async throws -> Void
 
     // Reference to other managers for integration
     weak var kmlOverlayManager: KMLOverlayManager?
 
-    init() {
-        let documentsPath = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    /// - Parameters:
+    ///   - documentsDirectory: where packages are stored. The app's Documents when nil; a test
+    ///     gives a folder of its own.
+    ///   - importServerFiles: the server and certificate import. The real one when nil; a test
+    ///     gives its own, so no server is saved or dialed.
+    init(documentsDirectory: URL? = nil, importServerFiles: ((URL) async throws -> Void)? = nil) {
+        let documentsPath = documentsDirectory ?? fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        self.importServerFiles = importServerFiles ?? { url in
+            let importManager = await DataPackageImportManager()
+            try await importManager.importPackage(from: url) { _ in }
+        }
         packagesDirectory = documentsPath.appendingPathComponent("DataPackages", isDirectory: true)
         packagesMetadataFile = documentsPath.appendingPathComponent("data_packages.json")
         extractionDirectory = fileManager.temporaryDirectory.appendingPathComponent("PackageExtraction", isDirectory: true)
@@ -145,8 +157,7 @@ class DataPackageManager: ObservableObject {
         if hasTAKFiles {
             print("📦 TAK server files detected — running server/certificate import")
             do {
-                let importManager = await DataPackageImportManager()
-                try await importManager.importPackage(from: url) { _ in }
+                try await importServerFiles(url)
                 print("✅ TAK import completed successfully")
             } catch {
                 print("⚠️ TAK import had errors: \(error)")
@@ -175,9 +186,12 @@ class DataPackageManager: ObservableObject {
         }
         savePackages()
 
-        // Copy original package file
-        let originalPackageFile = packageStorageDir.appendingPathComponent("original\(url.pathExtension)")
-        try? fileManager.copyItem(at: url, to: originalPackageFile)
+        // The package itself is not kept: nothing reads it back, and a connection package holds
+        // the certificates and their passwords. A package with nothing to store (certificates
+        // and a preference file only) leaves no folder behind either.
+        if let stored = try? fileManager.contentsOfDirectory(atPath: packageStorageDir.path), stored.isEmpty {
+            try? fileManager.removeItem(at: packageStorageDir)
+        }
 
         await MainActor.run { importProgress = 1.0 }
 
@@ -319,32 +333,23 @@ class DataPackageManager: ObservableObject {
             try fileManager.copyItem(at: file, to: destPath)
             return (.icon(fileName), nil, false)
 
-        case "xml", "plist", "json":
-            // Configuration file (if not manifest)
-            let configsDir = packageStorageDir.appendingPathComponent("configs")
-            try fileManager.createDirectory(at: configsDir, withIntermediateDirectories: true)
-            let destPath = configsDir.appendingPathComponent(fileName)
-            try fileManager.copyItem(at: file, to: destPath)
+        // Config, preference and certificate files are listed in the package record and no
+        // copy is kept. Package storage is in Documents, which the Files app shows and every
+        // backup carries; a preference file holds the certificate passwords, and the
+        // certificates themselves go to the keychain (the server import in importPackage).
 
-            // Apply config if applicable
-            try? applyConfiguration(from: destPath)
+        case "xml", "plist", "json":
+            // Configuration file (if not manifest): apply it from where it was extracted
+            try? applyConfiguration(from: file)
 
             return (.config(fileName), nil, false)
 
         case "pref", "yaml", "yml":
             // TAK server config / preference file
-            let configsDir = packageStorageDir.appendingPathComponent("configs")
-            try fileManager.createDirectory(at: configsDir, withIntermediateDirectories: true)
-            let destPath = configsDir.appendingPathComponent(fileName)
-            try fileManager.copyItem(at: file, to: destPath)
             return (.config(fileName), nil, false)
 
         case "p12", "pfx", "pem", "crt", "cer":
             // Certificate file
-            let certsDir = packageStorageDir.appendingPathComponent("certs")
-            try fileManager.createDirectory(at: certsDir, withIntermediateDirectories: true)
-            let destPath = certsDir.appendingPathComponent(fileName)
-            try fileManager.copyItem(at: file, to: destPath)
             return (.certificate(fileName), nil, false)
 
         case "mbtiles", "tiles":

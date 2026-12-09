@@ -1041,12 +1041,16 @@ class DirectTCPSender {
             return identity
         }
 
-        // Try loading from Documents folder (enrolled certificates)
+        // A copy an earlier build left in Documents. Nothing writes one any more, and
+        // CertificateStorageMigration removes them once the keychain copy can be read with the
+        // phone locked. Until that has finished, this copy is what a locked re-dial uses.
+        // After it has, a file in that folder is never read: Documents can be written to from
+        // the Files app, and a certificate must not come from there.
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let certificatesPath = documentsPath.appendingPathComponent("Certificates")
+        let certificatesPath = CertificateStorageMigration.certificatesFolder(in: documentsPath)
         let docCertPath = certificatesPath.appendingPathComponent("\(name).p12")
 
-        if FileManager.default.fileExists(atPath: docCertPath.path) {
+        if !CertificateStorageMigration.hasFinished(), FileManager.default.fileExists(atPath: docCertPath.path) {
             #if DEBUG
             print("📂 Found certificate in Documents: \(docCertPath.path)")
             #endif

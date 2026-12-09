@@ -312,10 +312,13 @@ class CertificateEnrollmentService: ObservableObject {
 
     // MARK: - Certificate Import
 
-    private func importCertificates(trustStoreData: Data, userCertData: Data, password: String, serverHost: String) async throws -> String {
+    /// Stores what an enrollment downloaded and returns the alias the saved server names its
+    /// certificate by. Not private: the storage tests call it with a fixture certificate.
+    func importCertificates(trustStoreData: Data, userCertData: Data, password: String, serverHost: String) async throws -> String {
         let certificateAlias = "tak-\(serverHost)-\(UUID().uuidString.prefix(8))"
 
-        // Use CertificateManager to save the user certificate
+        // Use CertificateManager to save the user certificate. It keeps the .p12 and its
+        // password in the keychain, and that is the copy a connection loads.
         try CertificateManager.shared.saveCertificate(
             name: certificateAlias,
             serverURL: "https://\(serverHost)",
@@ -327,9 +330,8 @@ class CertificateEnrollmentService: ObservableObject {
         // Also save trust store via the shared import pipeline (CA certificate chain)
         try await importP12Certificate(data: trustStoreData, password: password, alias: "\(certificateAlias)-ca")
 
-        // Save certificate files to app documents for backward compatibility with TAKService
-        try saveCertificateToDocuments(data: userCertData, filename: "\(certificateAlias).p12")
-        try saveCertificateToDocuments(data: trustStoreData, filename: "\(certificateAlias)-ca.p12")
+        // Nothing is written to Documents. Both files used to be copied there as well, where the
+        // Files app shows them and every backup carries them (see CertificateStorageMigration).
 
         return certificateAlias
     }
@@ -344,21 +346,6 @@ class CertificateEnrollmentService: ObservableObject {
         }
 
         print("Imported certificate with alias: \(alias)")
-    }
-
-    private func saveCertificateToDocuments(data: Data, filename: String) throws {
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let certificatesPath = documentsPath.appendingPathComponent("Certificates")
-
-        // Create certificates directory if needed
-        if !FileManager.default.fileExists(atPath: certificatesPath.path) {
-            try FileManager.default.createDirectory(at: certificatesPath, withIntermediateDirectories: true)
-        }
-
-        let filePath = certificatesPath.appendingPathComponent(filename)
-        try data.write(to: filePath)
-
-        print("Saved certificate to: \(filePath.path)")
     }
 
     // MARK: - Server Configuration
@@ -410,9 +397,9 @@ class CertificateEnrollmentService: ObservableObject {
         ]
         SecItemDelete(caDeleteQuery as CFDictionary)
 
-        // Remove from documents
+        // Remove the copies an earlier build left in Documents, if they are still there
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let certificatesPath = documentsPath.appendingPathComponent("Certificates")
+        let certificatesPath = CertificateStorageMigration.certificatesFolder(in: documentsPath)
 
         let userCertPath = certificatesPath.appendingPathComponent("\(metadata.certificateAlias).p12")
         let caCertPath = certificatesPath.appendingPathComponent("\(metadata.certificateAlias)-ca.p12")
