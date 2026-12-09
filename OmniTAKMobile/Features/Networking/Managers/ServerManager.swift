@@ -162,18 +162,38 @@ class ServerManager: ObservableObject {
     /// Where the list and the active server are saved. Tests give a manager a suite of its
     /// own, so they never touch the servers saved on the simulator.
     private let defaults: UserDefaults
+    /// Where the passwords of the saved servers are kept. The list in `defaults` carries none
+    /// (see ServerSecretStore).
+    private let secrets: ServerSecretStoring
+    /// What is in `secrets` for each server, as far as this manager knows, so a save that
+    /// changes no password writes nothing.
+    private var storedSecrets: [UUID: ServerSecrets] = [:]
+    /// Servers whose passwords could not be read when the list was loaded. Their passwords in
+    /// memory are missing, not empty, so a save leaves what is stored for them alone.
+    private var secretsNotRead: Set<UUID> = []
 
-    init(defaults: UserDefaults = .standard) {
+    /// - Parameters:
+    ///   - defaults: where the list is saved.
+    ///   - secrets: where the passwords are kept. When nil: the keychain for the app's own
+    ///     preferences, and memory only for a manager that a test gave preferences of its own.
+    init(defaults: UserDefaults = .standard, secrets: ServerSecretStoring? = nil) {
         self.defaults = defaults
+        self.secrets = secrets ?? (defaults === UserDefaults.standard ? KeychainServerSecretStore.shared : InMemoryServerSecretStore())
         loadServers()
     }
 
     // MARK: - Persistence
 
     private func loadServers() {
+        forgetImportPasswords()
+
         if let data = defaults.data(forKey: serversKey),
            let decoded = try? JSONDecoder().decode([TAKServer].self, from: data) {
-            servers = decoded
+            // A list saved by an older build still carries the passwords. Saving it again
+            // moves them to `secrets` and leaves the list without them.
+            let listCarriesPasswords = decoded.contains { !ServerSecrets(of: $0).isEmpty }
+            servers = decoded.map(withItsPasswords)
+            if listCarriesPasswords { saveServers() }
         }
 
         // Load active server
@@ -187,8 +207,50 @@ class ServerManager: ObservableObject {
     }
 
     private func saveServers() {
-        if let encoded = try? JSONEncoder().encode(servers) {
+        if let encoded = try? JSONEncoder().encode(servers.map(recordForTheSavedList)) {
             defaults.set(encoded, forKey: serversKey)
+        }
+    }
+
+    /// A record from the saved list, with its passwords put back from `secrets`. A record that
+    /// still carries passwords (an older build saved it) keeps those: they are the ones to store.
+    private func withItsPasswords(_ record: TAKServer) -> TAKServer {
+        guard ServerSecrets(of: record).isEmpty else { return record }
+        switch secrets.read(record.id) {
+        case .found(let stored):
+            storedSecrets[record.id] = stored
+            return stored.applied(to: record)
+        case .none:
+            storedSecrets[record.id] = ServerSecrets()
+            return record
+        case .unreadable:
+            secretsNotRead.insert(record.id)
+            return record
+        }
+    }
+
+    /// Stores a server's passwords in `secrets` and returns the record for the saved list,
+    /// without them. When `secrets` refuses, the record keeps its passwords, as older builds
+    /// saved it: better in the list than lost.
+    private func recordForTheSavedList(_ server: TAKServer) -> TAKServer {
+        let current = ServerSecrets(of: server)
+        if secretsNotRead.contains(server.id) {
+            // Its passwords could not be read when the list was loaded, so having none in
+            // memory does not mean there are none. Once it has some again, those are stored.
+            guard !current.isEmpty else { return server }
+            secretsNotRead.remove(server.id)
+        }
+        if storedSecrets[server.id] == current { return server.withoutSecrets }
+        guard secrets.write(current, for: server.id) else { return server }
+        storedSecrets[server.id] = current
+        return server.withoutSecrets
+    }
+
+    /// A data package import used to leave the two certificate passwords of the last package in
+    /// the preferences. Nothing writes them any more; this removes what is still there.
+    private func forgetImportPasswords() {
+        for key in ["lastImportClientPassword", "lastImportCAPassword"] where defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
         }
     }
 
@@ -317,6 +379,9 @@ class ServerManager: ObservableObject {
 
     func deleteServer(_ server: TAKServer) {
         servers.removeAll { $0.id == server.id }
+        secrets.remove(server.id)
+        storedSecrets[server.id] = nil
+        secretsNotRead.remove(server.id)
 
         // If active server was deleted, switch to first available
         if activeServer?.id == server.id {
