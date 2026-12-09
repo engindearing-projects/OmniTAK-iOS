@@ -171,14 +171,20 @@ class ServerManager: ObservableObject {
     /// Servers whose passwords could not be read when the list was loaded. Their passwords in
     /// memory are missing, not empty, so a save leaves what is stored for them alone.
     private var secretsNotRead: Set<UUID> = []
+    /// Where the certificates of the saved servers are kept, for removing a deleted server's.
+    private let certificates: ServerCertificateStore?
 
     /// - Parameters:
     ///   - defaults: where the list is saved.
     ///   - secrets: where the passwords are kept. When nil: the keychain for the app's own
     ///     preferences, and memory only for a manager that a test gave preferences of its own.
-    init(defaults: UserDefaults = .standard, secrets: ServerSecretStoring? = nil) {
+    ///   - certificates: where the certificates are kept. When nil: the keychain for the app's
+    ///     own preferences, and none for a manager that a test gave preferences of its own, so
+    ///     deleting a server in a test removes nothing from the simulator's keychain.
+    init(defaults: UserDefaults = .standard, secrets: ServerSecretStoring? = nil, certificates: ServerCertificateStore? = nil) {
         self.defaults = defaults
         self.secrets = secrets ?? (defaults === UserDefaults.standard ? KeychainServerSecretStore.shared : InMemoryServerSecretStore())
+        self.certificates = certificates ?? (defaults === UserDefaults.standard ? KeychainServerCertificateStore.shared : nil)
         loadServers()
     }
 
@@ -387,6 +393,12 @@ class ServerManager: ObservableObject {
         secrets.remove(server.id)
         storedSecrets[server.id] = nil
         secretsNotRead.remove(server.id)
+
+        // Its certificate and its truststore go with it, unless a server that is left names
+        // the same one.
+        let unused = ServerCertificateRemoval.unused(after: server, remaining: servers)
+        if let name = unused.clientCertificate { certificates?.removeClientCertificate(named: name) }
+        if let name = unused.truststore { certificates?.removeTruststore(named: name) }
 
         // If active server was deleted, switch to first available
         if activeServer?.id == server.id {

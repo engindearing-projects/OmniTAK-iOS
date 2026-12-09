@@ -84,26 +84,9 @@ private enum CertificateTestCleanup {
         }
     }
 
-    /// The fixture identity, under whatever label an earlier test or run left it. The keychain
-    /// holds one certificate and one key once, so a copy left behind would make the next
-    /// "store under this label" a duplicate that keeps the old label.
+    /// The fixture identity, under whatever label an earlier test or run left it.
     static func forgetFixtureIdentity() {
-        guard let identity = CertificateImportPipeline.parseIdentity(CertificateFixtures.userP12,
-                                                                     password: CertificateFixtures.password) else { return }
-        var certificate: SecCertificate?
-        SecIdentityCopyCertificate(identity, &certificate)
-        var key: SecKey?
-        SecIdentityCopyPrivateKey(identity, &key)
-
-        if let certificate {
-            SecItemDelete([kSecClass as String: kSecClassCertificate,
-                           kSecValueRef as String: certificate] as CFDictionary)
-        }
-        if let key, let attributes = SecKeyCopyAttributes(key) as? [String: Any],
-           let keyHash = attributes[kSecAttrApplicationLabel as String] as? Data {
-            SecItemDelete([kSecClass as String: kSecClassKey,
-                           kSecAttrApplicationLabel as String: keyHash] as CFDictionary)
-        }
+        CertificateFixtures.removeFromKeychain()
     }
 }
 

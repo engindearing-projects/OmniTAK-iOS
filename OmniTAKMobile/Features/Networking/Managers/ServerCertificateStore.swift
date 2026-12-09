@@ -1,0 +1,118 @@
+//
+//  ServerCertificateStore.swift
+//  OmniTAKMobile
+//
+//  What the keychain holds for a saved server's certificates, and removing it when the
+//  server is deleted. A server names its client certificate and its truststore; each way of
+//  setting a server up (CSR enrollment, a data package, the certificate enrollment screen)
+//  stores them differently, and all of it is removed here.
+//
+
+import Foundation
+import Security
+
+protocol ServerCertificateStore: AnyObject {
+    /// Removes everything stored for the client certificate of that name.
+    func removeClientCertificate(named name: String)
+    /// Removes everything stored for the truststore of that name.
+    func removeTruststore(named name: String)
+}
+
+enum ServerCertificateRemoval {
+    /// The certificate names a deleted server used that no remaining server uses. Two servers
+    /// can share one: CSR enrollment names the certificate after the host, so two ports of
+    /// one host have the same.
+    ///
+    /// Both kinds of name are labels in the one keychain, so a name a remaining server uses
+    /// in either role is in use.
+    static func unused(after deleted: TAKServer, remaining: [TAKServer]) -> (clientCertificate: String?, truststore: String?) {
+        let inUse = Set(remaining.flatMap { [$0.certificateName, $0.caCertificateName] }.compactMap(name))
+        func free(_ candidate: String?) -> String? {
+            guard let candidate = name(candidate), !inUse.contains(candidate) else { return nil }
+            return candidate
+        }
+        return (free(deleted.certificateName), free(deleted.caCertificateName))
+    }
+
+    /// A certificate name as a server record gives it: nil when it is missing or blank.
+    private static func name(_ raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return raw
+    }
+
+    /// Whether a keychain label is one a truststore of that name was stored under: the name
+    /// itself for its first certificate, and the name with a number for the rest ("name-1";
+    /// CSR enrollment numbers from "name-0").
+    static func isLabel(_ label: String, ofTruststore name: String) -> Bool {
+        if label == name { return true }
+        guard label.hasPrefix(name + "-") else { return false }
+        let number = label.dropFirst(name.count + 1)
+        return !number.isEmpty && number.allSatisfy(\.isASCIIDigit)
+    }
+}
+
+private extension Character {
+    var isASCIIDigit: Bool { isASCII && isNumber }
+}
+
+/// The keychain, and the notes the enrollment paths keep in the preferences beside it.
+final class KeychainServerCertificateStore: ServerCertificateStore {
+    static let shared = KeychainServerCertificateStore()
+
+    func removeClientCertificate(named name: String) {
+        // The certificate enrollment screen: a .p12 and its password in the certificate store.
+        for saved in CertificateManager.shared.certificates where saved.name == name {
+            CertificateManager.shared.deleteCertificate(id: saved.id)
+        }
+
+        // CSR enrollment and data package import: an identity under the name. The private key
+        // of a CSR enrollment carries the name as its tag and its label.
+        for itemClass in [kSecClassIdentity, kSecClassCertificate, kSecClassKey] {
+            SecItemDelete([
+                kSecClass as String: itemClass,
+                kSecAttrLabel as String: name
+            ] as CFDictionary)
+        }
+        SecItemDelete([
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: Data(name.utf8)
+        ] as CFDictionary)
+
+        // What CSR enrollment noted about it in the preferences.
+        for key in ["csr_key_tag_\(name)", "csr_cert_data_\(name)"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+
+        // A copy an earlier build left in Documents, when the launch cleanup has not got to it.
+        if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let folder = CertificateStorageMigration.certificatesFolder(in: documents)
+            for file in ["\(name).p12", "\(name)-ca.p12"] where ContainedPath.isSingleName(file) {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(file))
+            }
+        }
+    }
+
+    func removeTruststore(named name: String) {
+        // Every certificate stored under the name. Another server that trusts the same CA does
+        // not lose it: the keychain holds a certificate once, under the first server's label,
+        // and every later server reads its own chain from EnrolledCAChain.
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassCertificate,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        var result: AnyObject?
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let certificates = result as? [[String: Any]] {
+            let labels = Set(certificates.compactMap { $0[kSecAttrLabel as String] as? String })
+            for label in labels where ServerCertificateRemoval.isLabel(label, ofTruststore: name) {
+                SecItemDelete([
+                    kSecClass as String: kSecClassCertificate,
+                    kSecAttrLabel as String: label
+                ] as CFDictionary)
+            }
+        }
+
+        EnrolledCAChain.remove(caName: name)
+    }
+}
