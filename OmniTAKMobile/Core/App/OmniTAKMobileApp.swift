@@ -25,6 +25,10 @@ struct OmniTAKMobileApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // Certificate files that earlier builds left in Documents go to the keychain or are
+        // removed, before anything below can dial a server (see CertificateStorageMigration).
+        CertificateStorageMigration.runAtLaunch()
+
         // Read the globe's saved camera now, before anything can write over it: a camera from an
         // earlier session is what tells a returning user from a new one (see FirstFixState).
         _ = FirstFixState.shared
@@ -98,6 +102,9 @@ struct OmniTAKMobileApp: App {
                     .onChange(of: scenePhase) { phase in
                         if phase == .active {
                             UIApplication.shared.isIdleTimerDisabled = keepScreenOn
+                            // A launch behind a locked screen could not finish this; the phone
+                            // is unlocked now. Does nothing once it has finished.
+                            CertificateStorageMigration.runAgainIfWaiting()
                         }
                     }
                     #if DEBUG

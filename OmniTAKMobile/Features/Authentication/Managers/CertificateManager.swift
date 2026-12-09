@@ -47,6 +47,18 @@ struct CertificateEnrollmentResponse: Codable {
     let caCertificate: Data?  // Optional CA certificate
 }
 
+/// What the certificate store holds under a name.
+enum StoredCertificateState: Equatable {
+    /// Saved, and it can be loaded now.
+    case loadable
+    /// Saved, but the keychain will not hand it over now. With the phone locked that is the
+    /// answer for a certificate an earlier build saved.
+    case unreadable
+    /// Not saved, or listed with nothing usable behind it: the keychain items are gone, or
+    /// the saved password does not open the saved .p12.
+    case absent
+}
+
 // MARK: - Certificate Manager
 
 class CertificateManager: ObservableObject {
@@ -57,7 +69,9 @@ class CertificateManager: ObservableObject {
     @Published var isLoading = false
     @Published var error: String?
 
-    private let keychainService = "com.omnitak.mobile.certificates"
+    /// The keychain service every stored certificate and password is filed under.
+    static let keychainService = "com.omnitak.mobile.certificates"
+    private var keychainService: String { Self.keychainService }
     private let certificatesKey = "tak_certificates_list"
 
     private init() {
@@ -78,6 +92,12 @@ class CertificateManager: ObservableObject {
         // Validate P12 certificate
         guard let identity = try? extractIdentity(from: p12Data, password: password) else {
             throw CertificateError.invalidCertificate
+        }
+
+        // A record of this name with nothing behind it in the keychain (a phone restored from a
+        // backup that did not carry the keychain) would be found first and fail to load.
+        for listed in certificates where listed.name == name && storedState(of: listed.id) == .absent {
+            deleteCertificate(id: listed.id)
         }
 
         let certificateID = UUID()
@@ -162,16 +182,19 @@ class CertificateManager: ObservableObject {
     // MARK: - Keychain Operations
 
     private func saveToKeychain(key: String, data: Data) throws {
-        let query: [String: Any] = [
+        let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: key,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked
+            kSecAttrAccount as String: key
         ]
+        var query = item
+        query[kSecValueData as String] = data
+        // Readable after the first unlock, as the certificates of the other enrollment paths
+        // are: a link that drops is dialed again with the phone locked (#157).
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
 
-        // Delete existing item first
-        SecItemDelete(query as CFDictionary)
+        // Delete existing item first, whatever protection it was saved with
+        SecItemDelete(item as CFDictionary)
 
         let status = SecItemAdd(query as CFDictionary, nil)
 
@@ -194,6 +217,84 @@ class CertificateManager: ObservableObject {
         guard status == errSecSuccess else { return nil }
 
         return result as? Data
+    }
+
+    /// Certificates saved by earlier builds could be read only with the phone unlocked. This
+    /// gives every saved certificate the protection new ones are saved with: readable after
+    /// the first unlock. It needs the items to be readable now, so with the phone locked it
+    /// changes nothing. It returns whether every listed certificate has that protection now,
+    /// and is safe to call again.
+    @discardableResult
+    func makeStoredItemsReadableAfterFirstUnlock() -> Bool {
+        // Every certificate is attempted, so one that fails does not hold back the rest.
+        certificates.map { makeReadableAfterFirstUnlock($0.id) }.allSatisfy { $0 }
+    }
+
+    /// The same for the one certificate a connection would load under that name. False when
+    /// there is none, or when its items could not be given the protection just now.
+    func makeCertificateReadableAfterFirstUnlock(named name: String) -> Bool {
+        guard let saved = certificates.first(where: { $0.name == name }) else { return false }
+        return makeReadableAfterFirstUnlock(saved.id)
+    }
+
+    private func makeReadableAfterFirstUnlock(_ id: UUID) -> Bool {
+        let wanted = kSecAttrAccessibleAfterFirstUnlock as String
+        let accounts = Self.keychainAccounts(of: id)
+        for account in accounts where protection(of: account) != wanted {
+            let item: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: account
+            ]
+            SecItemUpdate(item as CFDictionary, [kSecAttrAccessible as String: wanted] as CFDictionary)
+        }
+        // Believe what the keychain says afterwards, not the status of the change.
+        return accounts.allSatisfy { protection(of: $0) == wanted }
+    }
+
+    /// The protection class of one stored item, nil when it is missing or cannot be read now.
+    private func protection(of account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let attributes = result as? [String: Any] else { return nil }
+        return attributes[kSecAttrAccessible as String] as? String
+    }
+
+    /// The two keychain items behind a saved certificate: its .p12 and its password.
+    static func keychainAccounts(of id: UUID) -> [String] {
+        ["cert_p12_\(id.uuidString)", "cert_password_\(id.uuidString)"]
+    }
+
+    /// What is stored under a certificate name: the record a connection would load.
+    func storedState(ofCertificateNamed name: String) -> StoredCertificateState {
+        guard let saved = certificates.first(where: { $0.name == name }) else { return .absent }
+        return storedState(of: saved.id)
+    }
+
+    private func storedState(of id: UUID) -> StoredCertificateState {
+        let statuses = Self.keychainAccounts(of: id).map(keychainStatus(key:))
+        if statuses.contains(errSecItemNotFound) { return .absent }
+        guard statuses.allSatisfy({ $0 == errSecSuccess }) else { return .unreadable }
+        // Both items are there and readable. They also have to open, as a connection would
+        // open them: a .p12 that its saved password no longer opens is as good as absent.
+        return (try? getIdentity(for: id)) != nil ? .loadable : .absent
+    }
+
+    private func keychainStatus(key: String) -> OSStatus {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true
+        ]
+        var result: AnyObject?
+        return SecItemCopyMatching(query as CFDictionary, &result)
     }
 
     private func deleteFromKeychain(key: String) {

@@ -160,7 +160,9 @@ class CertificateImportPipeline {
 
     // MARK: - Direct Import (Fast Path)
 
-    private func directImport(
+    /// Not private: the launch cleanup (CertificateStorageMigration) stores an identity with
+    /// it, and has no use for the format detection around it.
+    func directImport(
         _ data: Data,
         password: String,
         label: String
