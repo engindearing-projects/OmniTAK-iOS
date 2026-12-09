@@ -398,7 +398,9 @@ class ServerManager: ObservableObject {
         // the same one.
         let unused = ServerCertificateRemoval.unused(after: server, remaining: servers)
         if let name = unused.clientCertificate { certificates?.removeClientCertificate(named: name) }
-        if let name = unused.truststore { certificates?.removeTruststore(named: name) }
+        if let name = unused.truststore {
+            certificates?.removeTruststore(named: name, keeping: ServerCertificateRemoval.namesInUse(by: servers))
+        }
 
         // If active server was deleted, switch to first available
         if activeServer?.id == server.id {

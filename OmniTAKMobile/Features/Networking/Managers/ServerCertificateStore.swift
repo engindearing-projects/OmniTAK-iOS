@@ -14,8 +14,10 @@ import Security
 protocol ServerCertificateStore: AnyObject {
     /// Removes everything stored for the client certificate of that name.
     func removeClientCertificate(named name: String)
-    /// Removes everything stored for the truststore of that name.
-    func removeTruststore(named name: String)
+    /// Removes everything stored for the truststore of that name. `namesInUse` are the
+    /// certificate and truststore names the servers that are left use: what is stored under
+    /// one of those is theirs and stays.
+    func removeTruststore(named name: String, keeping namesInUse: Set<String>)
 }
 
 enum ServerCertificateRemoval {
@@ -26,12 +28,17 @@ enum ServerCertificateRemoval {
     /// Both kinds of name are labels in the one keychain, so a name a remaining server uses
     /// in either role is in use.
     static func unused(after deleted: TAKServer, remaining: [TAKServer]) -> (clientCertificate: String?, truststore: String?) {
-        let inUse = Set(remaining.flatMap { [$0.certificateName, $0.caCertificateName] }.compactMap(name))
+        let inUse = namesInUse(by: remaining)
         func free(_ candidate: String?) -> String? {
             guard let candidate = name(candidate), !inUse.contains(candidate) else { return nil }
             return candidate
         }
         return (free(deleted.certificateName), free(deleted.caCertificateName))
+    }
+
+    /// The certificate and truststore names those servers use.
+    static func namesInUse(by servers: [TAKServer]) -> Set<String> {
+        Set(servers.flatMap { [$0.certificateName, $0.caCertificateName] }.compactMap(name))
     }
 
     /// A certificate name as a server record gives it: nil when it is missing or blank.
@@ -48,6 +55,15 @@ enum ServerCertificateRemoval {
         guard label.hasPrefix(name + "-") else { return false }
         let number = label.dropFirst(name.count + 1)
         return !number.isEmpty && number.allSatisfy(\.isASCIIDigit)
+    }
+
+    /// The keychain labels to remove for a truststore of that name, out of the labels the
+    /// keychain holds: its own (see `isLabel`), except one that is the name of a certificate
+    /// or truststore a remaining server uses. "ca-2" reads as the third certificate of "ca"
+    /// and is also what another server's truststore named "ca-2" is stored under. That one is
+    /// the other server's, and it stays.
+    static func labels(ofTruststore name: String, among labels: Set<String>, keeping namesInUse: Set<String>) -> [String] {
+        labels.filter { isLabel($0, ofTruststore: name) && !namesInUse.contains($0) }.sorted()
     }
 }
 
@@ -92,7 +108,7 @@ final class KeychainServerCertificateStore: ServerCertificateStore {
         }
     }
 
-    func removeTruststore(named name: String) {
+    func removeTruststore(named name: String, keeping namesInUse: Set<String>) {
         // Every certificate stored under the name. Another server that trusts the same CA does
         // not lose it: the keychain holds a certificate once, under the first server's label,
         // and every later server reads its own chain from EnrolledCAChain.
@@ -105,7 +121,7 @@ final class KeychainServerCertificateStore: ServerCertificateStore {
         if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
            let certificates = result as? [[String: Any]] {
             let labels = Set(certificates.compactMap { $0[kSecAttrLabel as String] as? String })
-            for label in labels where ServerCertificateRemoval.isLabel(label, ofTruststore: name) {
+            for label in ServerCertificateRemoval.labels(ofTruststore: name, among: labels, keeping: namesInUse) {
                 SecItemDelete([
                     kSecClass as String: kSecClassCertificate,
                     kSecAttrLabel as String: label

@@ -15,9 +15,14 @@ import Security
 private final class RecordingCertificateStore: ServerCertificateStore {
     private(set) var removedClientCertificates: [String] = []
     private(set) var removedTruststores: [String] = []
+    /// The names in use that came with each truststore removal.
+    private(set) var keptWithTruststores: [Set<String>] = []
 
     func removeClientCertificate(named name: String) { removedClientCertificates.append(name) }
-    func removeTruststore(named name: String) { removedTruststores.append(name) }
+    func removeTruststore(named name: String, keeping namesInUse: Set<String>) {
+        removedTruststores.append(name)
+        keptWithTruststores.append(namesInUse)
+    }
 }
 
 final class ServerDeleteCertificateTests: XCTestCase {
@@ -87,6 +92,29 @@ final class ServerDeleteCertificateTests: XCTestCase {
 
         XCTAssertEqual(store.removedClientCertificates, ["alpha"])
         XCTAssertEqual(store.removedTruststores, [], "a truststore the other server checks its server against was removed")
+    }
+
+    /// A truststore's certificates are stored under its name and under the name with a
+    /// number. Another server's truststore can have just such a name ("ca-2" beside "ca"), and
+    /// what is stored under it is that server's.
+    func testAnotherServersTruststoreIsNotTakenForANumberedPartOfThisOne() {
+        let labels: Set<String> = ["ca", "ca-1", "ca-2", "ca-2-1", "ca-root", "other"]
+
+        XCTAssertEqual(ServerCertificateRemoval.labels(ofTruststore: "ca", among: labels, keeping: []),
+                       ["ca", "ca-1", "ca-2"])
+        XCTAssertEqual(ServerCertificateRemoval.labels(ofTruststore: "ca", among: labels, keeping: ["ca-2", "user"]),
+                       ["ca", "ca-1"], "the first certificate of another server's truststore was removed")
+    }
+
+    func testTheNamesTheRemainingServersUseGoWithATruststoreRemoval() {
+        let manager = manager()
+        let alpha = manager.addServer(server(host: "alpha.example", certificate: "alpha", truststore: "ca"))
+        manager.addServer(server(host: "bravo.example", certificate: "bravo", truststore: "ca-2"))
+
+        manager.deleteServer(alpha)
+
+        XCTAssertEqual(store.removedTruststores, ["ca"])
+        XCTAssertEqual(store.keptWithTruststores, [["bravo", "ca-2"]])
     }
 
     func testAServerWithNoCertificateRemovesNothing() {
@@ -162,7 +190,7 @@ final class KeychainServerCertificateStoreTests: XCTestCase {
     override func tearDown() {
         store.removeClientCertificate(named: certificateName)
         store.removeClientCertificate(named: otherLabel)
-        store.removeTruststore(named: certificateName)
+        store.removeTruststore(named: certificateName, keeping: [])
         CertificateFixtures.removeFromKeychain()
         super.tearDown()
     }
@@ -214,7 +242,7 @@ final class KeychainServerCertificateStoreTests: XCTestCase {
         XCTAssertNotNil(DirectTCPSender.loadCACertificates(name: certificateName))
         XCTAssertTrue(hasCertificate(labelled: "\(certificateName)-1"))
 
-        store.removeTruststore(named: certificateName)
+        store.removeTruststore(named: certificateName, keeping: [])
 
         XCTAssertNil(DirectTCPSender.loadCACertificates(name: certificateName), "the truststore of a deleted server can still be loaded")
         XCTAssertFalse(hasCertificate(labelled: certificateName))
