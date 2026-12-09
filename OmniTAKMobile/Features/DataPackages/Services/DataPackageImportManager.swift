@@ -163,6 +163,13 @@ class DataPackageImportManager: ObservableObject {
 
         print("📦 ZipArchive found \(archive.entries.count) entries")
 
+        // A package that names a file outside itself ("../x", an absolute path) is refused
+        // whole, before anything is written.
+        guard archive.rejectedEntryNames.isEmpty else {
+            print("❌ The package names a file outside itself")
+            throw ImportError.extractionFailed
+        }
+
         // Create destination directory if needed
         try fileManager.createDirectory(at: destinationURL, withIntermediateDirectories: true)
 
@@ -174,7 +181,9 @@ class DataPackageImportManager: ObservableObject {
                 continue
             }
 
-            let entryURL = destinationURL.appendingPathComponent(entry.fileName)
+            guard let entryURL = ContainedPath.url(for: entry.fileName, in: destinationURL) else {
+                throw ImportError.extractionFailed
+            }
             print("   📄 Extracting: \(entry.fileName) (\(entry.data.count) bytes)")
 
             // Create parent directories if needed

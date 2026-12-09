@@ -74,6 +74,14 @@ enum IconPackImporter {
             xmlRoot = ""    // flat layout — xml at root
         }
 
+        // The pack's id becomes the name of its folder, and each image is written under that
+        // folder by the name the manifest gives it. Both come from the file being imported, so
+        // an id that is not a plain name is refused, and an image whose name points outside
+        // the folder is left out.
+        guard ContainedPath.isSingleName(parsed.uid) else {
+            return .malformedManifest
+        }
+
         // 4. Extract referenced images into the app sandbox.
         let registry = IconPackRegistry.shared
         let packDir = registry.packDirectory(for: parsed.uid)
@@ -82,6 +90,8 @@ enum IconPackImporter {
 
         var extractedIcons: [ImportedIcon] = []
         for icon in parsed.icons {
+            guard let dest = ContainedPath.url(for: icon.filename, in: packDir) else { continue }
+
             // The filename attribute is relative to the iconset root, e.g.
             // "Ground/Ambulance.png". Try an exact path, then a root-prefixed
             // path, then a basename-only search.
@@ -94,7 +104,6 @@ enum IconPackImporter {
             var found = false
             for candidate in candidates {
                 if let entry = archive.entry(path: candidate) {
-                    let dest = packDir.appendingPathComponent(icon.filename)
                     try? FileManager.default.createDirectory(
                         at: dest.deletingLastPathComponent(),
                         withIntermediateDirectories: true)
