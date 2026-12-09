@@ -18,6 +18,11 @@ class DataPackageImportManager: ObservableObject {
     private let serverManager = ServerManager.shared
     private let certificateManager = CertificateManager.shared
 
+    /// The certificate passwords the package's preference file gave, for importing its
+    /// certificates. Kept for the one import and nowhere else.
+    private var packageClientPassword: String?
+    private var packageCAPassword: String?
+
     /// Published state for password prompt UI — set when a YAML config specifies `PROMPT` for a P12 password.
     @Published var pendingPasswordRequest: String? = nil
     private var passwordContinuation: CheckedContinuation<String?, Never>?
@@ -45,6 +50,12 @@ class DataPackageImportManager: ObservableObject {
 
     func importPackage(from url: URL, statusCallback: @escaping (ImportStatus) async -> Void) async throws {
         print("📦 DataPackageImportManager: Starting import from \(url.lastPathComponent)")
+        packageClientPassword = nil
+        packageCAPassword = nil
+        defer {
+            packageClientPassword = nil
+            packageCAPassword = nil
+        }
 
         // Create temporary directory
         let tempDir = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -287,11 +298,11 @@ class DataPackageImportManager: ObservableObject {
 
             // Check if we have passwords from the preference file
             if filename.lowercased().contains("truststore") || filename.lowercased().contains("ca") {
-                if let caPassword = UserDefaults.standard.string(forKey: "lastImportCAPassword") {
+                if let caPassword = packageCAPassword {
                     passwords.insert(caPassword, at: 0)
                 }
             } else {
-                if let clientPassword = UserDefaults.standard.string(forKey: "lastImportClientPassword") {
+                if let clientPassword = packageClientPassword {
                     passwords.insert(clientPassword, at: 0)
                 }
             }
@@ -569,7 +580,7 @@ class DataPackageImportManager: ObservableObject {
             throw ImportError.configParsingFailed("Invalid XML encoding")
         }
 
-        print("   📄 XML content preview: \(String(xmlString.prefix(200)))...")
+        // The file is not printed: it holds the certificate passwords.
 
         // Parse TAK preference.pref format
         // Look for connectString entries like: "public.opentakserver.io:8089:ssl"
@@ -610,9 +621,9 @@ class DataPackageImportManager: ObservableObject {
                     caCertificateName = (filename as NSString).deletingPathExtension
                 }
 
-                // Store passwords for certificate import
-                UserDefaults.standard.set(clientPassword, forKey: "lastImportClientPassword")
-                UserDefaults.standard.set(caPassword, forKey: "lastImportCAPassword")
+                // Keep the passwords for the certificate import that follows
+                packageClientPassword = clientPassword
+                packageCAPassword = caPassword
 
                 let server = TAKServer(
                     name: description,
@@ -664,7 +675,8 @@ class DataPackageImportManager: ObservableObject {
         }
 
         let value = String(xml[valueRange])
-        print("      ✅ Found \(key) = \(value)")
+        // The key only: two of the values are passwords.
+        print("      ✅ Found \(key)")
         return value
     }
 }
