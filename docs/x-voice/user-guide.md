@@ -142,9 +142,9 @@ doesn't need to drop the start of your transmission. iOS doesn't let apps
 choose the mode, so
 X Voice shows the current mode and, until it's Voice Isolation, a prompt with
 a **Set mic mode to Voice Isolation…** button that opens iOS's picker. You
-pick it once and iOS remembers it for OmniTAK. If the picker shows the modes
-as unavailable, make one transmission first (the mic has to have been in use)
-and try again. Mic mode has no effect on a Bluetooth speaker-mic.
+pick it once and iOS remembers it for OmniTAK. The iPhone's mic turns on
+while the picker is open (nothing is sent) and off again when you close it.
+Mic mode has no effect on a Bluetooth speaker-mic.
 
 An Inrico BT02 gets an automatic extra +5 dB on its mic. On the iPhone's own
 mic and speaker, iOS echo cancellation, noise suppression and automatic gain
