@@ -108,6 +108,7 @@ final class VoiceController: ObservableObject {
     private weak var bridge: VoiceHostBridge?
     private var clients: [Int: MumbleClient] = [:]
     private let audio = VoiceAudioEngine()
+    private let micModePicker = MicModePicker()
     private var held: [Int: Set<PTTSource>] = [1: [], 2: []]
     private var speakerLastHeard: [UInt32: (slot: Int, session: UInt32, at: Date)] = [:]
     private var speakerTimer: Timer?
@@ -234,7 +235,10 @@ final class VoiceController: ObservableObject {
     private func wireNativePTT() {
         // The channel manager must exist from launch (plugin activation).
         nativePTT.setUp()
-        nativePTT.onAudioActivated = { [weak self] in self?.audio.systemDidActivate() }
+        nativePTT.onAudioActivated = { [weak self] in
+            self?.micModePicker.close(releaseSession: false)
+            self?.audio.systemDidActivate()
+        }
         nativePTT.onAudioDeactivated = { [weak self] in
             guard let self = self else { return }
             // While ACQUIRING, the system may recycle the session (off, then on
@@ -320,6 +324,7 @@ final class VoiceController: ObservableObject {
         }
         audio.onSessionNeeded = { [weak self] _ in
             guard let self = self else { return }
+            self.micModePicker.close()
             self.nativePTT.setActiveRemoteParticipant(self.currentTalkerName())
         }
         audio.onSessionIdle = { [weak self] in
@@ -674,6 +679,7 @@ final class VoiceController: ObservableObject {
     }
 
     func stop() {
+        micModePicker.close()
         cancelSwap()
         started = false
         startWhenActive = false
@@ -1036,6 +1042,19 @@ final class VoiceController: ObservableObject {
         }
     }
 
+    /// X Voice settings → "Set mic mode to Voice Isolation…".
+    func showMicModePicker() {
+        requestMic { [weak self] granted in
+            guard let self = self, granted else { return }
+            let inUse = self.txState != .idle || self.nativePTT.hasRemoteParticipant
+                || (self.started && !self.audio.isStandby)
+            self.micModePicker.open(audioInUse: inUse) { [weak self] error in
+                print("[Voice] mic mode panel: couldn't start the mic: \(error.localizedDescription)")
+                self?.notice = "Couldn't turn the mic on to choose a mic mode. Hold PTT, then open Control Center and tap Mic Mode."
+            }
+        }
+    }
+
     private func observeRoute() {
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -1145,6 +1164,8 @@ final class VoiceController: ObservableObject {
             notice = "Swapping channels — press again in a moment."
             return
         }
+        // A system press already has the session: don't release it.
+        micModePicker.close(releaseSession: source != .system)
         held[slot, default: []].insert(source)
         guard txState == .idle, pressedSlot == nil else { return }       // first press wins
 
