@@ -146,6 +146,11 @@ enum EnrolledCAChain {
         let certificates = chain.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
         return certificates.isEmpty ? nil : certificates
     }
+
+    /// Forgets the chain of a server that has been deleted.
+    static func remove(caName: String, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(caName))
+    }
 }
 
 // MARK: - Enrollment Configuration

@@ -8,6 +8,8 @@
 //
 
 import Foundation
+import Security
+@testable import OmniTAK
 
 enum CertificateFixtures {
     /// The password of both .p12 files.
@@ -107,6 +109,33 @@ enum CertificateFixtures {
         <Placemark><name>P</name><Point><coordinates>-117.4,47.6,0</coordinates></Point></Placemark>
         </Document></kml>
         """.utf8)
+}
+
+extension CertificateFixtures {
+    /// The client certificate and the CA certificate inside `userP12`, in that order.
+    static var certificateChain: [SecCertificate] {
+        let items = (try? CertificateImportPipeline.parsePKCS12(userP12, password: password)) ?? []
+        return (items.first?[kSecImportItemCertChain as String] as? [SecCertificate]) ?? []
+    }
+
+    /// Removes the fixture's certificates and private key from the keychain, under whatever
+    /// label a test or an earlier run left them. The keychain holds one certificate and one
+    /// key once, so a copy left behind would make the next "store under this label" a
+    /// duplicate that keeps the old label.
+    static func removeFromKeychain() {
+        for certificate in certificateChain {
+            SecItemDelete([kSecClass as String: kSecClassCertificate,
+                           kSecValueRef as String: certificate] as CFDictionary)
+        }
+        guard let identity = CertificateImportPipeline.parseIdentity(userP12, password: password) else { return }
+        var key: SecKey?
+        SecIdentityCopyPrivateKey(identity, &key)
+        if let key, let attributes = SecKeyCopyAttributes(key) as? [String: Any],
+           let keyHash = attributes[kSecAttrApplicationLabel as String] as? Data {
+            SecItemDelete([kSecClass as String: kSecClassKey,
+                           kSecAttrApplicationLabel as String: keyHash] as CFDictionary)
+        }
+    }
 }
 
 /// Writes a ZIP archive with stored (uncompressed) entries, which is all the app's reader

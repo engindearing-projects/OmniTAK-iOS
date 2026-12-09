@@ -143,6 +143,7 @@
 		341184270C1E3D9E6957FC02 /* ChatXMLGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76EE71ECBA829946C5219664 /* ChatXMLGenerator.swift */; };
 		34217C41D584C13B2AE673C7 /* ServerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3370233EDA8C5D193E4F794E /* ServerManager.swift */; };
 		5373BB53513F16088C2DF3A4 /* ServerSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA8AE0A92DC12E91F0BFB17E /* ServerSecretStore.swift */; };
+		6EED6876E9EB9C0E6941ABE0 /* ServerCertificateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1BCD3F6F8D29F7F2E84381 /* ServerCertificateStore.swift */; };
 		355F6BBFA52041BC0B7788FC /* ATAKPluginParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30B6DE30B0975605C73973B /* ATAKPluginParserTests.swift */; };
 		3563F0662BD6434A15A3D821 /* GybManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5906B1EB75DCB9566DB5621 /* GybManager.swift */; };
 		35A17E72BAD1259DBA19945E /* TeamService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 922F25506591914930EEC898 /* TeamService.swift */; };
@@ -491,6 +492,7 @@
 		D603BC419ED6124888996D14 /* CertificateStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E2A13837CD86FA5C958153 /* CertificateStorageTests.swift */; };
 		8F2EF0F79F419911404DA9DD /* ArchiveEntryPathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C3CFB63FB39B960F07F0B61 /* ArchiveEntryPathTests.swift */; };
 		711CDF32EAA2594DB3F60F78 /* SavedServerPasswordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D3EF0C0526904A088ADDFAF /* SavedServerPasswordTests.swift */; };
+		33835BC31B1C499CC3333027 /* ServerDeleteCertificateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B4108795486CBF08FAD40F1 /* ServerDeleteCertificateTests.swift */; };
 		F02F379EF9D5597ECAF8CC2A /* TrackRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E2C570CC1F6DF0DE16113B /* TrackRecordingService.swift */; };
 		F0E033E86D4581BC51199924 /* SFGPUCI----.svg in Resources */ = {isa = PBXBuildFile; fileRef = B10EBDD09B119246F57296CE /* SFGPUCI----.svg */; };
 		F1616235E85E01487D67D21C /* SFGPUCA----.svg in Resources */ = {isa = PBXBuildFile; fileRef = 40210ECC988A417364D71247 /* SFGPUCA----.svg */; };
@@ -645,6 +647,7 @@
 		668FB4AE260A96EBEFFF8451 /* ContactMaxAge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ContactMaxAge.swift; path = OmniTAKMobile/CoT/ContactMaxAge.swift; sourceTree = "<group>"; };
 		3370233EDA8C5D193E4F794E /* ServerManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ServerManager.swift; path = OmniTAKMobile/Features/Networking/Managers/ServerManager.swift; sourceTree = "<group>"; };
 		BA8AE0A92DC12E91F0BFB17E /* ServerSecretStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ServerSecretStore.swift; path = OmniTAKMobile/Features/Networking/Managers/ServerSecretStore.swift; sourceTree = "<group>"; };
+		BD1BCD3F6F8D29F7F2E84381 /* ServerCertificateStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ServerCertificateStore.swift; path = OmniTAKMobile/Features/Networking/Managers/ServerCertificateStore.swift; sourceTree = "<group>"; };
 		33BE217D66F59D9E9606C20A /* GeofenceManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = GeofenceManager.swift; path = OmniTAKMobile/Features/Geofencing/Managers/GeofenceManager.swift; sourceTree = "<group>"; };
 		341557E70705872E61DF6310 /* ToolSheetHost.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OmniTAKMobile/Core/App/ToolSheetHost.swift; sourceTree = "<group>"; };
 		343A9DB3612DAF9A47999950 /* OfflineTileCache.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = OfflineTileCache.swift; path = OmniTAKMobile/Features/Map/TileSources/OfflineTileCache.swift; sourceTree = "<group>"; };
@@ -803,6 +806,7 @@
 		66E2A13837CD86FA5C958153 /* CertificateStorageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CertificateStorageTests.swift; path = OmniTAKMobileTests/CertificateStorageTests.swift; sourceTree = "<group>"; };
 		2C3CFB63FB39B960F07F0B61 /* ArchiveEntryPathTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ArchiveEntryPathTests.swift; path = OmniTAKMobileTests/ArchiveEntryPathTests.swift; sourceTree = "<group>"; };
 		3D3EF0C0526904A088ADDFAF /* SavedServerPasswordTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SavedServerPasswordTests.swift; path = OmniTAKMobileTests/SavedServerPasswordTests.swift; sourceTree = "<group>"; };
+		3B4108795486CBF08FAD40F1 /* ServerDeleteCertificateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ServerDeleteCertificateTests.swift; path = OmniTAKMobileTests/ServerDeleteCertificateTests.swift; sourceTree = "<group>"; };
 		8B550057AC0D0462051CA0B5 /* RoutePlanningService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RoutePlanningService.swift; path = OmniTAKMobile/Features/Navigation/Services/RoutePlanningService.swift; sourceTree = "<group>"; };
 		8BDF5ED16742882F42B9896D /* SUGPUSM----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUGPUSM----.svg"; sourceTree = "<group>"; };
 		8C519123F2BD19CC900B7DE5 /* MeshRoleSplitTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MeshRoleSplitTests.swift; path = OmniTAKMobileTests/MeshRoleSplitTests.swift; sourceTree = "<group>"; };
@@ -1382,6 +1386,7 @@
 				66E2A13837CD86FA5C958153 /* CertificateStorageTests.swift */,
 				2C3CFB63FB39B960F07F0B61 /* ArchiveEntryPathTests.swift */,
 				3D3EF0C0526904A088ADDFAF /* SavedServerPasswordTests.swift */,
+				3B4108795486CBF08FAD40F1 /* ServerDeleteCertificateTests.swift */,
 				C54003C6B604F6DFB40F5E3B /* MarkerLabelRenderTests.swift */,
 				3B5B550BBD589DDD369963BA /* LabelSizeTests.swift */,
 				DAA8718C75A43D1BA2A649D3 /* StatusStripStyleTests.swift */,
@@ -1718,6 +1723,7 @@
 			children = (
 				3370233EDA8C5D193E4F794E /* ServerManager.swift */,
 				BA8AE0A92DC12E91F0BFB17E /* ServerSecretStore.swift */,
+				BD1BCD3F6F8D29F7F2E84381 /* ServerCertificateStore.swift */,
 				3B8D46995079943866D66720 /* CSRGenerator.swift */,
 				1B2F1E34DA7072A77EB08259 /* CertificateFormatConverter.swift */,
 				B9AB820E688425E45EE60103 /* CertificateImportPipeline.swift */,
@@ -3209,6 +3215,7 @@
 				D603BC419ED6124888996D14 /* CertificateStorageTests.swift in Sources */,
 				8F2EF0F79F419911404DA9DD /* ArchiveEntryPathTests.swift in Sources */,
 				711CDF32EAA2594DB3F60F78 /* SavedServerPasswordTests.swift in Sources */,
+				33835BC31B1C499CC3333027 /* ServerDeleteCertificateTests.swift in Sources */,
 				189AC7BB7CDBC52621F181A3 /* MarkerLabelRenderTests.swift in Sources */,
 				DB1D6F2A266A299AFAD3AF37 /* LabelSizeTests.swift in Sources */,
 				30239321C1DC516AB84C66A5 /* StatusStripStyleTests.swift in Sources */,
@@ -3342,6 +3349,7 @@
 				6C86CCC544404088FB266892 /* TurnByTurnNavigationView.swift in Sources */,
 				34217C41D584C13B2AE673C7 /* ServerManager.swift in Sources */,
 				5373BB53513F16088C2DF3A4 /* ServerSecretStore.swift in Sources */,
+				6EED6876E9EB9C0E6941ABE0 /* ServerCertificateStore.swift in Sources */,
 				3678FDDE6524CFE84931B1A8 /* PositionBroadcastService.swift in Sources */,
 				B4930D30352FB62914534BB0 /* TAKService.swift in Sources */,
 				D59D9D0A0DE919EBEC9048C2 /* TAKLinkLiveness.swift in Sources */,
