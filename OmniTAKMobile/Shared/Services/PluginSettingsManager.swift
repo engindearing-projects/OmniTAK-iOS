@@ -86,7 +86,7 @@ enum PluginID: String, CaseIterable {
         case .trackRecording: return "Record and playback GPS tracks"
         case .drawingTools: return "Create tactical drawings on map"
         case .measurementTools: return "Measure distances and areas"
-        case .dataPackages: return "Import and export data packages"
+        case .dataPackages: return "Import, export and download data packages"
         case .teamManagement: return "Organize and manage teams"
         case .routePlanning: return "Plan and share routes"
         case .emergencyBeacon: return "Emergency beacon and alerts"

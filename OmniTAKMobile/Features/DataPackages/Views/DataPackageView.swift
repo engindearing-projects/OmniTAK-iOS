@@ -18,6 +18,7 @@ struct DataPackageView: View {
     @State private var packageToDelete: UUID?
     @State private var selectedPackage: DataPackage?
     @State private var showCacheSettings = false
+    @State private var showServerPackages = false
 
     @StateObject private var tileCacheManager = OfflineTileCacheManager.shared
 
@@ -28,33 +29,44 @@ struct DataPackageView: View {
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    // Action Buttons
-                    actionButtons
-                        .padding()
-
-                    // Error/Status Banner
-                    if let error = packageManager.lastError {
-                        errorBanner(error)
+                    Picker("Source", selection: $showServerPackages) {
+                        Text("On Device").tag(false)
+                        Text("On Server").tag(true)
                     }
+                    .pickerStyle(.segmented)
+                    .padding([.horizontal, .top])
 
-                    // Progress Indicators
-                    if packageManager.isImporting {
-                        progressView("Importing package...", progress: packageManager.importProgress)
-                    }
-
-                    if packageManager.isExporting {
-                        progressView("Exporting package...", progress: packageManager.exportProgress)
-                    }
-
-                    // Storage Info
-                    storageInfoView
-                        .padding(.horizontal)
-
-                    // Package List
-                    if packageManager.packages.isEmpty {
-                        emptyStateView
+                    if showServerPackages {
+                        ServerDataPackagesView(packageManager: packageManager)
                     } else {
-                        packageList
+                        // Action Buttons
+                        actionButtons
+                            .padding()
+
+                        // Error/Status Banner
+                        if let error = packageManager.lastError {
+                            errorBanner(error)
+                        }
+
+                        // Progress Indicators
+                        if packageManager.isImporting {
+                            progressView("Importing package...", progress: packageManager.importProgress)
+                        }
+
+                        if packageManager.isExporting {
+                            progressView("Exporting package...", progress: packageManager.exportProgress)
+                        }
+
+                        // Storage Info
+                        storageInfoView
+                            .padding(.horizontal)
+
+                        // Package List
+                        if packageManager.packages.isEmpty {
+                            emptyStateView
+                        } else {
+                            packageList
+                        }
                     }
                 }
             }

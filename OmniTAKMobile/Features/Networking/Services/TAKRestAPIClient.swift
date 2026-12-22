@@ -93,6 +93,9 @@ struct TAKMissionInfo: Codable, Identifiable {
     let keywords: [String]?
     let uids: [TAKMissionUID]?
     let contents: [TAKMissionContent]?
+    /// Content entries the server sent that could not be read. The mission is
+    /// still listed; the reasons are in the diagnostics log (#219).
+    var unreadableContentCount = 0
 
     var id: String { name }
 
@@ -109,16 +112,15 @@ struct TAKMissionInfo: Codable, Identifiable {
         groups = try container.decodeIfPresent([String].self, forKey: .groups)
         keywords = try container.decodeIfPresent([String].self, forKey: .keywords)
         uids = try container.decodeIfPresent([TAKMissionUID].self, forKey: .uids)
-        contents = try container.decodeIfPresent([TAKMissionContent].self, forKey: .contents)
-
-        // Handle date parsing
-        if let timeString = try container.decodeIfPresent(String.self, forKey: .createTime) {
-            createTime = CoTXMLBuilder.timestampFormatter.date(from: timeString) ?? CoTXMLBuilder.timestampFormatterNoFraction.date(from: timeString)
-        } else if let timeDouble = try? container.decode(Double.self, forKey: .createTime) {
-            createTime = Date(timeIntervalSince1970: timeDouble / 1000)
-        } else {
-            createTime = nil
+        let entries = try container.decodeIfPresent([TAKLossy<TAKMissionContent>].self, forKey: .contents)
+        contents = entries.map { $0.compactMap(\.value) }
+        let missionName = name
+        for problem in (entries ?? []).compactMap(\.problem) {
+            unreadableContentCount += 1
+            Logger.takNetwork.error("mission \(missionName, privacy: .public): content entry skipped — \(problem, privacy: .public)")
         }
+
+        createTime = container.decodeTAKDate(forKey: .createTime)
     }
 }
 
@@ -140,13 +142,7 @@ struct TAKMissionUID: Codable, Identifiable {
         creatorUid = try container.decodeIfPresent(String.self, forKey: .creatorUid)
         details = try container.decodeIfPresent(TAKMissionUIDDetails.self, forKey: .details)
 
-        if let timeString = try container.decodeIfPresent(String.self, forKey: .timestamp) {
-            timestamp = CoTXMLBuilder.timestampFormatter.date(from: timeString) ?? CoTXMLBuilder.timestampFormatterNoFraction.date(from: timeString)
-        } else if let timeDouble = try? container.decode(Double.self, forKey: .timestamp) {
-            timestamp = Date(timeIntervalSince1970: timeDouble / 1000)
-        } else {
-            timestamp = nil
-        }
+        timestamp = container.decodeTAKDate(forKey: .timestamp)
     }
 }
 
@@ -172,29 +168,89 @@ struct TAKMissionContent: Codable, Identifiable {
     let submitter: String?
     let submissionTime: Date?
     let keywords: [String]?
+    /// When the file was added to the mission and by whom. TAK Server sends
+    /// these beside the nested file fields.
+    let timestamp: Date?
+    let creatorUid: String?
 
     var id: String { hash }
 
     enum CodingKeys: String, CodingKey {
-        case hash, name, mimeType, size, submitter, submissionTime, keywords
+        case hash, name, mimeType, size, submitter, submissionTime, keywords, timestamp, creatorUid
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        hash = try container.decode(String.self, forKey: .hash)
-        name = try container.decode(String.self, forKey: .name)
-        mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-        size = try container.decodeIfPresent(Int64.self, forKey: .size)
-        submitter = try container.decodeIfPresent(String.self, forKey: .submitter)
-        keywords = try container.decodeIfPresent([String].self, forKey: .keywords)
+    private enum WireKeys: String, CodingKey {
+        case data, filename
+    }
 
-        if let timeString = try container.decodeIfPresent(String.self, forKey: .submissionTime) {
-            submissionTime = CoTXMLBuilder.timestampFormatter.date(from: timeString) ?? CoTXMLBuilder.timestampFormatterNoFraction.date(from: timeString)
-        } else if let timeDouble = try? container.decode(Double.self, forKey: .submissionTime) {
-            submissionTime = Date(timeIntervalSince1970: timeDouble / 1000)
-        } else {
-            submissionTime = nil
+    /// TAK Server nests the file's fields under `data`; other servers (and
+    /// older responses) put them at the top level. Both are accepted (#219).
+    init(from decoder: Decoder) throws {
+        let entry = try decoder.container(keyedBy: CodingKeys.self)
+        let wire = try decoder.container(keyedBy: WireKeys.self)
+        let nested = wire.contains(.data)
+        let file = nested ? try wire.nestedContainer(keyedBy: CodingKeys.self, forKey: .data) : entry
+        let fileWire = nested ? try wire.nestedContainer(keyedBy: WireKeys.self, forKey: .data) : wire
+
+        hash = try file.decode(String.self, forKey: .hash)
+        name = try file.decodeIfPresent(String.self, forKey: .name)
+            ?? fileWire.decodeIfPresent(String.self, forKey: .filename)
+            ?? hash
+        mimeType = try file.decodeIfPresent(String.self, forKey: .mimeType)
+        size = try file.decodeIfPresent(Int64.self, forKey: .size)
+        submitter = try file.decodeIfPresent(String.self, forKey: .submitter)
+        keywords = try file.decodeIfPresent([String].self, forKey: .keywords)
+        submissionTime = file.decodeTAKDate(forKey: .submissionTime)
+        timestamp = entry.decodeTAKDate(forKey: .timestamp)
+        creatorUid = try entry.decodeIfPresent(String.self, forKey: .creatorUid)
+    }
+}
+
+/// An array element that records why it could not be decoded instead of
+/// failing the whole array.
+struct TAKLossy<Value: Decodable>: Decodable {
+    let value: Value?
+    let problem: String?
+
+    init(from decoder: Decoder) throws {
+        do {
+            value = try Value(from: decoder)
+            problem = nil
+        } catch {
+            value = nil
+            problem = takDescribeDecodingError(error)
         }
+    }
+}
+
+/// Which field failed and why, without the response's values.
+func takDescribeDecodingError(_ error: Error) -> String {
+    guard let error = error as? DecodingError else { return error.localizedDescription }
+    func path(_ context: DecodingError.Context, _ last: CodingKey? = nil) -> String {
+        let keys = context.codingPath + (last.map { [$0] } ?? [])
+        return keys.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+    }
+    switch error {
+    case .keyNotFound(let key, let context): return "missing \(path(context, key))"
+    case .typeMismatch(_, let context): return "wrong type at \(path(context)): \(context.debugDescription)"
+    case .valueNotFound(_, let context): return "null at \(path(context))"
+    case .dataCorrupted(let context): return "unreadable data at \(path(context)): \(context.debugDescription)"
+    @unknown default: return error.localizedDescription
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// TAK servers send times as ISO 8601 text or as epoch milliseconds. A
+    /// value that is neither reads as no date.
+    func decodeTAKDate(forKey key: Key) -> Date? {
+        if let text = try? decode(String.self, forKey: key) {
+            return CoTXMLBuilder.timestampFormatter.date(from: text)
+                ?? CoTXMLBuilder.timestampFormatterNoFraction.date(from: text)
+        }
+        if let millis = try? decode(Double.self, forKey: key) {
+            return Date(timeIntervalSince1970: millis / 1000)
+        }
+        return nil
     }
 }
 
@@ -227,22 +283,15 @@ struct TAKDataPackageInfo: Codable, Identifiable {
         groups = try container.decodeIfPresent([String].self, forKey: .groups)
         keywords = try container.decodeIfPresent([String].self, forKey: .keywords)
 
-        if let timeString = try container.decodeIfPresent(String.self, forKey: .submissionTime) {
-            submissionTime = CoTXMLBuilder.timestampFormatter.date(from: timeString) ?? CoTXMLBuilder.timestampFormatterNoFraction.date(from: timeString)
-        } else if let timeDouble = try? container.decode(Double.self, forKey: .submissionTime) {
-            submissionTime = Date(timeIntervalSince1970: timeDouble / 1000)
-        } else {
-            submissionTime = nil
-        }
+        submissionTime = container.decodeTAKDate(forKey: .submissionTime)
 
-        if let timeString = try container.decodeIfPresent(String.self, forKey: .expiration) {
-            expiration = CoTXMLBuilder.timestampFormatter.date(from: timeString) ?? CoTXMLBuilder.timestampFormatterNoFraction.date(from: timeString)
-        } else if let timeDouble = try? container.decode(Double.self, forKey: .expiration) {
-            expiration = Date(timeIntervalSince1970: timeDouble / 1000)
-        } else {
-            expiration = nil
-        }
+        expiration = container.decodeTAKDate(forKey: .expiration)
     }
+}
+
+struct TAKMissionList {
+    let missions: [TAKMissionInfo]
+    let problems: [String]
 }
 
 // MARK: - API Errors
@@ -614,6 +663,11 @@ class TAKRestAPIClient: ObservableObject {
 
     /// Retrieve list of available missions
     func getMissions() async throws -> [TAKMissionInfo] {
+        try await getMissionList().missions
+    }
+
+    /// The missions that could be read, and why any others could not.
+    func getMissionList() async throws -> TAKMissionList {
         let data = try await get(endpoint: "/Marti/api/missions")
         return try decodeMissionsResponse(data)
     }
@@ -727,6 +781,12 @@ class TAKRestAPIClient: ObservableObject {
     func downloadDataPackage(hash: String, progressHandler: ((Double) -> Void)? = nil) async throws -> URL {
         guard let config = configuration else {
             throw TAKAPIError.invalidConfiguration
+        }
+
+        // The hash comes from the server and names a local file, so only a
+        // plain token is accepted.
+        guard !hash.isEmpty, hash.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
+            throw TAKAPIError.downloadFailed("The server sent an invalid package hash")
         }
 
         let endpoint = "/Marti/sync/content?hash=\(hash)"
@@ -1010,22 +1070,27 @@ class TAKRestAPIClient: ObservableObject {
 
     // MARK: - Response Decoding
 
-    private func decodeMissionsResponse(_ data: Data) throws -> [TAKMissionInfo] {
+    private func decodeMissionsResponse(_ data: Data) throws -> TAKMissionList {
+        struct Envelope: Decodable { let data: [TAKLossy<TAKMissionInfo>] }
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
 
-        // TAK API wraps response
-        if let response = try? decoder.decode(TAKAPIResponse<[TAKMissionInfo]>.self, from: data),
-           let missions = response.data {
-            return missions
+        let entries: [TAKLossy<TAKMissionInfo>]
+        do {
+            // TAK API wraps the array; some servers send it bare.
+            if data.first(where: { !Character(UnicodeScalar($0)).isWhitespace }) == UInt8(ascii: "[") {
+                entries = try decoder.decode([TAKLossy<TAKMissionInfo>].self, from: data)
+            } else {
+                entries = try decoder.decode(Envelope.self, from: data).data
+            }
+        } catch {
+            throw TAKAPIError.decodingFailed("missions response, \(takDescribeDecodingError(error))")
         }
 
-        // Try direct array decode
-        if let missions = try? decoder.decode([TAKMissionInfo].self, from: data) {
-            return missions
+        let problems = entries.compactMap(\.problem)
+        for problem in problems {
+            Logger.takNetwork.error("mission list: entry skipped — \(problem, privacy: .public)")
         }
-
-        throw TAKAPIError.decodingFailed("Cannot decode missions response")
+        return TAKMissionList(missions: entries.compactMap(\.value), problems: problems)
     }
 
     private func decodeDataPackagesResponse(_ data: Data) throws -> [TAKDataPackageInfo] {

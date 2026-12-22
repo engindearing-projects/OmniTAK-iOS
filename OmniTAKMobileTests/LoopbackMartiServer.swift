@@ -43,6 +43,9 @@ final class LoopbackMartiServer {
     let auth: Auth
     /// Whether `/oauth/token` exists at all (OpenTAKServer has no OAuth).
     var oauthEnabled = true
+    /// Canned (status, body) by path, answered to authorized callers instead
+    /// of the built-in reply. Set before `start()`.
+    var overrides: [String: (Int, String)] = [:]
 
     private let identity: SecIdentity
     private let queue = DispatchQueue(label: "tests.loopback.marti")
@@ -156,6 +159,9 @@ final class LoopbackMartiServer {
     }
 
     private func respond(to request: Request) -> (Int, String) {
+        if let canned = overrides[request.path] {
+            return authorized(request) ? canned : (403, "")
+        }
         switch (request.method, request.path) {
         case ("POST", "/oauth/token"):
             guard oauthEnabled, case .bearer(let token, let username, let password) = auth else { return (404, "") }

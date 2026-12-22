@@ -109,6 +109,7 @@
 		2C213DD4704CBFF5DCE841C5 /* PluginSettingsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB82A68BE625612A8B0E94DC /* PluginSettingsManager.swift */; };
 		2CA3C8BEC25D704E76152257 /* SFSPX------.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1146597916B3AEC4BAE8C687 /* SFSPX------.svg */; };
 		2E31BCC75E8501E8AC7FC384 /* LoopbackMartiServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDBD09DEBB8909B501281BA4 /* LoopbackMartiServer.swift */; };
+		A21900000000000000000004 /* MissionSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21900000000000000000003 /* MissionSyncTests.swift */; };
 		2E7F17AD3D074A695AC601C0 /* CoTAge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3335C3DF14B38CB233099BC6 /* CoTAge.swift */; };
 		8F09161A0334DFDCDF9EC2CA /* ContactMaxAgeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7453BA22EB2AC22B71D1C11 /* ContactMaxAgeMonitor.swift */; };
 		0074AE9341FEA581692BE88C /* ContactMaxAge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668FB4AE260A96EBEFFF8451 /* ContactMaxAge.swift */; };
@@ -381,6 +382,7 @@
 		B4930D30352FB62914534BB0 /* TAKService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0E8333659DB4D3BE2BF699 /* TAKService.swift */; };
 		D59D9D0A0DE919EBEC9048C2 /* TAKLinkLiveness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C24986ED67F142D382532D8 /* TAKLinkLiveness.swift */; };
 		B6DB49544A68E8CE29BAFEDC /* MissionSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2FE0C197835A47A6E72903 /* MissionSyncView.swift */; };
+		A21900000000000000000002 /* ServerDataPackagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21900000000000000000001 /* ServerDataPackagesView.swift */; };
 		B70B11FC36F270C4832E614C /* SFGPEV-----.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1C073B77D30C122325D6E02D /* SFGPEV-----.svg */; };
 		B7D15BAB30034EB2B5A1C414 /* IconPackRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1146D35231C446CAA82A869 /* IconPackRegistry.swift */; };
 		B7EF06AABA74804FDBA3131B /* SUSPCL-----.svg in Resources */ = {isa = PBXBuildFile; fileRef = EF7BBAAC9A11F9C68877EBD3 /* SUSPCL-----.svg */; };
@@ -391,7 +393,6 @@
 		BA8C5E40E6CC074300E7BB41 /* H264NalSplitterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6377E6967A044A812D98864B /* H264NalSplitterTests.swift */; };
 		F19CAB0B4150F1C8F808AD6C /* VideoSourcePipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2E7237E86F812AD4E2D9A98 /* VideoSourcePipTests.swift */; };
 		BA99585B9C229B3644590571 /* SUGPU------.svg in Resources */ = {isa = PBXBuildFile; fileRef = 48F59F0E2FEC5B9DA32F3AC8 /* SUGPU------.svg */; };
-		BAE1A69DAA51A73F27D59B30 /* MissionPackageModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46167ED785145DB9FB57E36B /* MissionPackageModels.swift */; };
 		BBA4E00E6B526C5939CA07A8 /* GeofenceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0F2DB9AB5D80CD00790B99A /* GeofenceService.swift */; };
 		775CB8ADFE744C13AB9F997D /* GeofenceAlertText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EBBC6ABE73CB0B79876C886 /* GeofenceAlertText.swift */; };
 		A804CCE637B2B866569ABBFD /* GeofenceMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D981C0BF226C58A75A2CB039 /* GeofenceMonitor.swift */; };
@@ -576,6 +577,7 @@
 		0CAB30EF2A4D5DDC51F0D945 /* SHGPEVF----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SHGPEVF----.svg"; sourceTree = "<group>"; };
 		0CFC3F270A71C2F7D59AB900 /* LassoContactPickerSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OmniTAKMobile/Features/Drawing/Views/LassoContactPickerSheet.swift; sourceTree = "<group>"; };
 		0D2FE0C197835A47A6E72903 /* MissionSyncView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MissionSyncView.swift; path = OmniTAKMobile/Features/DataPackages/Views/MissionSyncView.swift; sourceTree = "<group>"; };
+		A21900000000000000000001 /* ServerDataPackagesView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ServerDataPackagesView.swift; path = OmniTAKMobile/Features/DataPackages/Views/ServerDataPackagesView.swift; sourceTree = "<group>"; };
 		0D5976117AB2765F95F1C1C5 /* TAKRestCredentialFallbackTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TAKRestCredentialFallbackTests.swift; path = OmniTAKMobileTests/TAKRestCredentialFallbackTests.swift; sourceTree = "<group>"; };
 		0DADFB16189D9AD132105CFF /* SNSP-------.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SNSP-------.svg"; sourceTree = "<group>"; };
 		0E1F2A3B4C5D6E7F80910A0C /* RootTabView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RootTabView.swift; path = OmniTAKMobile/Core/App/RootTabView.swift; sourceTree = "<group>"; };
@@ -691,7 +693,6 @@
 		EF2551C87EE128B61662D663 /* MapScale.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MapScale.swift; path = OmniTAKMobile/Features/Map/Views/MapScale.swift; sourceTree = "<group>"; };
 		450330F089409385FE975F3E /* CSREnrollmentTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CSREnrollmentTests.swift; path = OmniTAKMobileTests/CSREnrollmentTests.swift; sourceTree = "<group>"; };
 		45151A7BD79EE804420303C2 /* SPOTREPView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SPOTREPView.swift; path = OmniTAKMobile/Features/Military/Views/SPOTREPView.swift; sourceTree = "<group>"; };
-		46167ED785145DB9FB57E36B /* MissionPackageModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MissionPackageModels.swift; path = OmniTAKMobile/Features/DataPackages/Models/MissionPackageModels.swift; sourceTree = "<group>"; };
 		4666E1CBDE71ACA08FECE8DE /* SHGPUSM----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SHGPUSM----.svg"; sourceTree = "<group>"; };
 		48F59F0E2FEC5B9DA32F3AC8 /* SUGPU------.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUGPU------.svg"; sourceTree = "<group>"; };
 		4A2E8C5483E21B6A757A6F67 /* SUGPEV-----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUGPEV-----.svg"; sourceTree = "<group>"; };
@@ -1041,6 +1042,7 @@
 		ECFF97D1F93D4F76B58669BC /* IconsetPackParserTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = IconsetPackParserTests.swift; path = OmniTAKMobileTests/IconsetPackParserTests.swift; sourceTree = "<group>"; };
 		ED51505084DDA26949BB854D /* EchelonHierarchyView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = EchelonHierarchyView.swift; path = OmniTAKMobile/Features/Teams/Views/EchelonHierarchyView.swift; sourceTree = "<group>"; };
 		EDBD09DEBB8909B501281BA4 /* LoopbackMartiServer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LoopbackMartiServer.swift; path = OmniTAKMobileTests/LoopbackMartiServer.swift; sourceTree = "<group>"; };
+		A21900000000000000000003 /* MissionSyncTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MissionSyncTests.swift; path = OmniTAKMobileTests/MissionSyncTests.swift; sourceTree = "<group>"; };
 		EE2FC006021B8F5CE7D6554F /* SFGPEVC----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SFGPEVC----.svg"; sourceTree = "<group>"; };
 		EF7BBAAC9A11F9C68877EBD3 /* SUSPCL-----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUSPCL-----.svg"; sourceTree = "<group>"; };
 		F0B36E3A750CD455EFE5AD60 /* SUSPX------.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUSPX------.svg"; sourceTree = "<group>"; };
@@ -1420,6 +1422,7 @@
 				097E7B1ACA68E34F99BFD33F /* TAKTLSHandshakeReportTests.swift */,
 				E9B93E60B450030A02D23FEC /* TAKTLSClientCertificateRequiredTests.swift */,
 				EDBD09DEBB8909B501281BA4 /* LoopbackMartiServer.swift */,
+				A21900000000000000000003 /* MissionSyncTests.swift */,
 				0D5976117AB2765F95F1C1C5 /* TAKRestCredentialFallbackTests.swift */,
 			);
 			name = OmniTAKMobileTests;
@@ -1471,6 +1474,7 @@
 			isa = PBXGroup;
 			children = (
 				0D2FE0C197835A47A6E72903 /* MissionSyncView.swift */,
+				A21900000000000000000001 /* ServerDataPackagesView.swift */,
 				C2082BFE46C847409A4690BC /* MissionCreationSheet.swift */,
 			);
 			name = Views;
@@ -1910,7 +1914,6 @@
 			isa = PBXGroup;
 			children = (
 				F5A282FADB8ACF4795AB133B /* DataPackageModels.swift */,
-				46167ED785145DB9FB57E36B /* MissionPackageModels.swift */,
 			);
 			name = Models;
 			sourceTree = "<group>";
@@ -3249,6 +3252,7 @@
 				A49185C59E9999989E0DA8A3 /* TAKTLSHandshakeReportTests.swift in Sources */,
 				8E328700C36C72A115ED715C /* TAKTLSClientCertificateRequiredTests.swift in Sources */,
 				2E31BCC75E8501E8AC7FC384 /* LoopbackMartiServer.swift in Sources */,
+				A21900000000000000000004 /* MissionSyncTests.swift in Sources */,
 				910ED6B46906499C2BF504B6 /* TAKRestCredentialFallbackTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -3274,7 +3278,6 @@
 				7D14F0452B6D98AD5FB1FC0D /* ConversationView.swift in Sources */,
 				F81269402CB71F4BF231A86B /* DataPackageManager.swift in Sources */,
 				225E69B4E6B06F8CFCCC70CD /* DataPackageModels.swift in Sources */,
-				BAE1A69DAA51A73F27D59B30 /* MissionPackageModels.swift in Sources */,
 				4FE6923653C5A63C8E2561EF /* DataPackageImportManager.swift in Sources */,
 				77C90E9E99C1F3023C42A912 /* PhotoAttachmentService.swift in Sources */,
 				C834B4EAB8F038DE7CB99099 /* DataPackageImportView.swift in Sources */,
@@ -3492,6 +3495,7 @@
 				11BA3FB0A26AA4AE1789CF30 /* MBTilesOverlay.swift in Sources */,
 				699963A931BB1144AA2450EB /* MissionSyncManager.swift in Sources */,
 				B6DB49544A68E8CE29BAFEDC /* MissionSyncView.swift in Sources */,
+				A21900000000000000000002 /* ServerDataPackagesView.swift in Sources */,
 				61F47CA6368F4B4692FDE35B /* MissionCreationSheet.swift in Sources */,
 				40746A5EE6624B31B2E44DB4 /* TAKRestAPIClient.swift in Sources */,
 				C3D4E5F60718293A4B5C6D7E /* TAKTLSSessionDelegate.swift in Sources */,

@@ -169,7 +169,7 @@ struct ToolsLauncherSheet: View {
             LauncherTool(id: "adsb", icon: "airplane.circle.fill", color: BarTint.mesh,
                          title: "ADS-B", subtitle: "Live aircraft tracking"),
             LauncherTool(id: "missionsync", icon: "arrow.triangle.2.circlepath", color: BarTint.servers,
-                         title: "Mission Sync", subtitle: "Sync mission packages"),
+                         title: "Mission Sync", subtitle: "Server missions (Data Sync)"),
             LauncherTool(id: "plugins", icon: "puzzlepiece.extension.fill", color: BarTint.settings,
                          title: "Plugins", subtitle: "Manage installed plugins"),
         ]),

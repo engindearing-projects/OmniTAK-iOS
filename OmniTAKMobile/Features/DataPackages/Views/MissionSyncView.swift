@@ -4,7 +4,8 @@
 //
 //  Multi-server Mission Sync UI, bound to MissionSyncManager (no stubs).
 //  Shows every enabled server's live status and an aggregated list of
-//  missions + data packages across all of them. Replaces the single-server,
+//  missions across all of them (server data packages are in
+//  the Data Packages tool). Replaces the single-server,
 //  stubbed MissionPackageSyncView (iOS issue #10).
 //
 
@@ -25,7 +26,7 @@ struct MissionSyncView: View {
                 Color.black.ignoresSafeArea()
                 content
             }
-            .navigationTitle("Mission Sync")
+            .navigationTitle("Mission Sync (Data Sync)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -72,7 +73,6 @@ struct MissionSyncView: View {
             List {
                 serversSection
                 if !manager.allMissions.isEmpty { missionsSection }
-                if !manager.allDataPackages.isEmpty { packagesSection }
             }
             .listStyle(.insetGrouped)
             .refreshable { await manager.refreshAll() }
@@ -100,11 +100,17 @@ struct MissionSyncView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(s.serverName).font(.system(size: 15, weight: .semibold)).foregroundColor(.primary)
                         Text(statusLine(s)).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(3)
+                        if s.isOnline, let notice = s.missionsNotice {
+                            Text(notice).font(.system(size: 12)).foregroundColor(.orange).lineLimit(3)
+                        }
                     }
                     Spacer()
                     if s.isOnline {
-                        Text("\(s.missions.count)m · \(s.dataPackages.count)p")
+                        Text("\(s.missions.count) mission\(s.missions.count == 1 ? "" : "s")")
                             .font(.system(size: 12, weight: .medium)).foregroundColor(accent)
+                        if s.missionsNotice != nil {
+                            Image(systemName: "exclamationmark.triangle").foregroundColor(.orange).font(.system(size: 15))
+                        }
                     } else if case .offline = s.status {
                         // Tap for the full diagnosis (system error, handshake facts).
                         Image(systemName: "info.circle").foregroundColor(accent).font(.system(size: 15))
@@ -171,28 +177,6 @@ struct MissionSyncView: View {
         }
     }
 
-    // MARK: Data packages (aggregated)
-
-    private var packagesSection: some View {
-        Section("DATA PACKAGES (\(manager.allDataPackages.count))") {
-            ForEach(manager.allDataPackages) { item in
-                HStack {
-                    Image(systemName: "shippingbox.fill").foregroundColor(accent).font(.system(size: 14))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.package.name).font(.system(size: 14)).foregroundColor(.primary).lineLimit(1)
-                        if item.package.size > 0 {
-                            Text(ByteCountFormatter.string(fromByteCount: item.package.size, countStyle: .file))
-                                .font(.system(size: 11)).foregroundColor(.secondary)
-                        }
-                    }
-                    Spacer()
-                    serverBadge(item.serverName)
-                }
-                .padding(.vertical, 2)
-            }
-        }
-    }
-
     private func serverBadge(_ name: String) -> some View {
         Text(name)
             .font(.system(size: 10, weight: .semibold))
@@ -227,11 +211,13 @@ struct MissionSyncFailureDetail: Identifiable {
     let reason: String
     let detail: String?
 
+    let isOffline: Bool
+
     var id: UUID { serverId }
 
     /// Text for the clipboard and the share sheet.
     var shareText: String {
-        var lines = ["OmniTAK Mission Sync: \(serverName) is offline"]
+        var lines = ["OmniTAK Mission Sync: \(serverName) \(isOffline ? "is offline" : "reported a problem")"]
         if let detail { lines.append(detail) } else { lines.append("\(host): \(reason)") }
         lines.append("App version: \(Self.appVersion), iOS \(UIDevice.current.systemVersion)")
         return lines.joined(separator: "\n")
@@ -245,12 +231,22 @@ struct MissionSyncFailureDetail: Identifiable {
     }
 
     init?(session: ServerSyncSession) {
-        guard case .offline(let reason, let detail) = session.status else { return nil }
+        switch session.status {
+        case .offline(let reason, let detail):
+            self.reason = reason
+            self.detail = detail
+            isOffline = true
+        case .online:
+            guard let notice = session.missionsNotice else { return nil }
+            reason = notice
+            detail = nil
+            isOffline = false
+        case .checking:
+            return nil
+        }
         serverId = session.serverId
         serverName = session.serverName
         host = session.host
-        self.reason = reason
-        self.detail = detail
     }
 }
 
