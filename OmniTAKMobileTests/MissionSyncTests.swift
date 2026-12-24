@@ -6,8 +6,9 @@
 //  empty the list, and a failed mission request must be reported instead of
 //  showing as "no missions".
 //
-//  The JSON below follows TAK Server's Mission API as the issue describes it.
-//  It is hand-written, not captured from a server.
+//  The JSON in this file follows TAK Server's Mission API as the issue
+//  describes it and is hand-written. The replies in Fixtures/TAKServer-5.6 are
+//  saved from a TAK Server 5.6 (the subscription token is redacted).
 //
 
 import XCTest
@@ -208,7 +209,7 @@ final class MissionSyncTests: XCTestCase {
 
         let put = try XCTUnwrap(loopback.requests.first { $0.method == "PUT" })
         XCTAssertEqual(put.query["uid"], "IOS-TEST")
-        XCTAssertEqual(put.headers["missionpassword"], "pw")
+        XCTAssertEqual(put.query["password"], "pw")
         let get = try XCTUnwrap(loopback.requests.first { $0.path.hasSuffix("/cot") })
         XCTAssertEqual(get.headers["missionauthorization"], "Bearer tok-9")
 
@@ -246,7 +247,8 @@ final class MissionSyncTests: XCTestCase {
         do {
             try await store.subscribe(serverId: server.id, name: "op one", password: "wrong")
             XCTFail("a refused subscription succeeded")
-        } catch {}
+        } catch TAKAPIError.missionRefused(passwordGiven: true) {
+        }
         XCTAssertTrue(store.subscriptions.isEmpty)
         XCTAssertEqual(missionUIDs, [])
     }
@@ -258,5 +260,91 @@ final class MissionSyncTests: XCTestCase {
         XCTAssertTrue(store.isSubscribed(serverId: server.id, name: "op one"))
         XCTAssertTrue(store.notices[key]?.contains("500") == true, store.notices[key] ?? "nil")
         _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+    }
+
+    // MARK: Replies saved from TAK Server 5.6
+
+    private func fixture(_ name: String) throws -> String {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/TAKServer-5.6")
+        return try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    func testTAKServer56PointsAndWaypointAreRead() throws {
+        let result = MissionCoT.events(from: try fixture("mission-points-cot.xml"))
+        XCTAssertEqual(result.skipped, 0)
+        XCTAssertEqual(result.events.map(\.uid), ["t219-alpha", "t219-way", "t219-bravo"])
+        XCTAssertEqual(result.events.map(\.type), ["a-f-G", "b-m-p-w", "a-h-G"])
+        XCTAssertEqual(result.events.map(\.detail.callsign), ["Alpha", "Waypoint One", "Bravo"])
+        XCTAssertEqual(result.events.first?.how, "h-g-i-g-o")
+        XCTAssertEqual(result.events.first?.point.lat ?? 0, 47.6205, accuracy: 0.00001)
+        XCTAssertEqual(result.events.first?.point.lon ?? 0, -122.3493, accuracy: 0.00001)
+    }
+
+    func testQuoteRewritingLeavesTextAndDoubleQuotedValuesAlone() {
+        XCTAssertEqual(CoTMessageParser.doubleQuotingAttributes(in: #"<a x='1' y="it's" z='say "hi"'>b='c' "d"</a>"#),
+                       #"<a x="1" y="it's" z="say &quot;hi&quot;">b='c' "d"</a>"#)
+        let plain = #"<a x="it's"/>"#
+        XCTAssertEqual(CoTMessageParser.doubleQuotingAttributes(in: plain), plain)
+    }
+
+    func testTAKServer56ListIncludesThePasswordMission() async throws {
+        let server = try start(missions: (200, try fixture("mission-list.json")))
+        let session = await MissionSyncManager.sync(server: server)
+        XCTAssertEqual(Set(session.missions.map(\.name)), ["Test Plain", "Test File", "Test Password", "Test Points"])
+        XCTAssertEqual(session.missions.filter(\.passwordProtected).map(\.name), ["Test Password"])
+        XCTAssertNil(session.missionsNotice)
+        let request = try XCTUnwrap(servers.last?.requests.first { $0.path == "/Marti/api/missions" })
+        XCTAssertEqual(request.query["passwordProtected"], "true", "the server hides password missions without this")
+    }
+
+    func testTAKServer56MissionFileIsRead() throws {
+        struct Envelope: Decodable { let data: [TAKMissionInfo] }
+        let mission = try XCTUnwrap(JSONDecoder().decode(Envelope.self, from: Data(fixture("mission-with-file.json").utf8)).data.first)
+        XCTAssertEqual(mission.contents?.map(\.name), ["notes.txt"])
+        XCTAssertEqual(mission.unreadableContentCount, 0)
+    }
+
+    func testTAKServer56PasswordMissionSubscribesAndUnsubscribes() async throws {
+        let (store, server, loopback, secrets, _) = try subscriptionRig()
+        loopback.overrides["/Marti/api/missions/op%20one/subscription"] = (200, try fixture("subscribe-reply.json"))
+        try await store.subscribe(serverId: server.id, name: "op one", password: "p&w=1+ #")
+
+        let put = try XCTUnwrap(loopback.requests.first { $0.method == "PUT" })
+        XCTAssertEqual(put.query["password"], "p&w=1+ #")
+        XCTAssertEqual(secrets.stored[MissionSubscription.key(serverId: server.id, name: "op one")]?.token, "REDACTED")
+
+        let told = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+        XCTAssertTrue(told)
+        let delete = try XCTUnwrap(loopback.requests.first { $0.method == "DELETE" })
+        XCTAssertEqual(delete.headers["missionauthorization"], "Bearer REDACTED")
+        XCTAssertEqual(delete.query["uid"], "IOS-TEST")
+        XCTAssertEqual(delete.query["disconnectOnly"], "false", "the server keeps the subscription without this")
+        XCTAssertTrue(secrets.stored.isEmpty)
+    }
+
+    /// iOS reports the server's 403 this way when a client certificate was used.
+    func testRefusalOnACertificateConnectionIsNotACertificateProblem() {
+        func failure(_ code: Int) -> TAKAPIError {
+            var handshake = TAKTLSHandshakeSnapshot(trustMode: "test")
+            handshake.clientIdentity = .presented("me")
+            return .connectionFailed(TAKConnectionFailure(error: NSError(domain: NSURLErrorDomain, code: code),
+                                                          host: "tak", port: 8443, handshake: handshake))
+        }
+        XCTAssertTrue(failure(NSURLErrorClientCertificateRequired).isForbiddenAfterConnecting)
+        XCTAssertTrue(TAKAPIError.forbidden.isForbiddenAfterConnecting)
+        XCTAssertFalse(failure(NSURLErrorNetworkConnectionLost).isForbiddenAfterConnecting)
+        XCTAssertFalse(failure(NSURLErrorTimedOut).isForbiddenAfterConnecting)
+        let text = TAKAPIError.missionRefused(passwordGiven: true).localizedDescription
+        XCTAssertTrue(text.contains("password may be wrong"), text)
+        XCTAssertFalse(text.contains("certificate"), text)
+    }
+
+    func testTAKServer56ListingShowsOnlyPackages() async throws {
+        let reply = try fixture("data-packages.json")
+        XCTAssertTrue(reply.contains("notes.txt"), "the saved reply has a file that is not a package")
+        let list = await ServerDataPackageStore.list(server: try start(packages: (200, reply)))
+        XCTAssertEqual(list.packages.map(\.name), ["Test Package 219.zip"])
+        XCTAssertNil(list.notice)
     }
 }

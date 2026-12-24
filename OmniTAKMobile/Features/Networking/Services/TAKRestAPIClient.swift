@@ -268,6 +268,14 @@ struct TAKDataPackageInfo: Codable, Identifiable {
 
     var id: String { hash }
 
+    /// The listing covers every file on the server. TAK Server marks data
+    /// packages with the "missionpackage" keyword; for a server that sends no
+    /// keywords at all, a zip counts as one.
+    var isDataPackage: Bool {
+        if let keywords { return keywords.contains { $0.lowercased() == "missionpackage" } }
+        return name.lowercased().hasSuffix(".zip") || mimeType.lowercased().contains("zip")
+    }
+
     enum CodingKeys: String, CodingKey {
         case hash, name, mimeType, size, submitter, submissionTime, creator, expiration, groups, keywords
     }
@@ -308,6 +316,8 @@ enum TAKAPIError: LocalizedError {
     case decodingFailed(String)
     case downloadFailed(String)
     case uploadFailed(String)
+    /// The server refused a mission subscription.
+    case missionRefused(passwordGiven: Bool)
 
     var errorDescription: String? {
         switch self {
@@ -333,6 +343,10 @@ enum TAKAPIError: LocalizedError {
             return "Download failed: \(message)"
         case .uploadFailed(let message):
             return "Upload failed: \(message)"
+        case .missionRefused(passwordGiven: true):
+            return "The server refused. The password may be wrong, or this account may not have access to the mission."
+        case .missionRefused(passwordGiven: false):
+            return "The server refused. The mission may need a password, or this account may not have access to it."
         }
     }
 }
@@ -342,6 +356,21 @@ extension TAKAPIError {
     var connectionFailure: TAKConnectionFailure? {
         if case .connectionFailed(let failure) = self { return failure }
         return nil
+    }
+
+    /// Whether the server answered "forbidden". On a connection that used a
+    /// client certificate, iOS reports an HTTP 403 as "requires a client
+    /// certificate" (-1206), so that counts too. Only meaningful once
+    /// `connect(to:)` has shown that the server accepts the certificate.
+    var isForbiddenAfterConnecting: Bool {
+        switch self {
+        case .forbidden:
+            return true
+        case .connectionFailed(let failure):
+            return failure.errorDomain == NSURLErrorDomain && failure.errorCode == NSURLErrorClientCertificateRequired
+        default:
+            return false
+        }
     }
 }
 
@@ -668,7 +697,8 @@ class TAKRestAPIClient: ObservableObject {
 
     /// The missions that could be read, and why any others could not.
     func getMissionList() async throws -> TAKMissionList {
-        let data = try await get(endpoint: "/Marti/api/missions")
+        // TAK Server leaves password-protected missions out unless asked.
+        let data = try await get(endpoint: "/Marti/api/missions?passwordProtected=true")
         return try decodeMissionsResponse(data)
     }
 
@@ -740,12 +770,20 @@ class TAKRestAPIClient: ObservableObject {
     }
 
     /// Subscribes this device to a mission and returns the mission token,
-    /// when the server issues one.
+    /// when the server issues one. Call after `connect(to:)`: a refusal is
+    /// then about the mission, not the certificate, and is reported as
+    /// `missionRefused`.
     @discardableResult
     func subscribeMission(name: String, uid: String, password: String? = nil) async throws -> String? {
-        let endpoint = "/Marti/api/missions/\(Self.pathSegment(name))/subscription?uid=\(Self.queryValue(uid))"
-        let data = try await put(endpoint: endpoint, body: nil,
-                                 headers: password.map { ["MissionPassword": $0] })
+        var endpoint = "/Marti/api/missions/\(Self.pathSegment(name))/subscription?uid=\(Self.queryValue(uid))"
+        // TAK Server takes the password as a query parameter here.
+        if let password { endpoint += "&password=\(Self.queryValue(password))" }
+        let data: Data
+        do {
+            data = try await put(endpoint: endpoint, body: nil)
+        } catch let error as TAKAPIError where error.isForbiddenAfterConnecting {
+            throw TAKAPIError.missionRefused(passwordGiven: password != nil)
+        }
         struct Envelope: Decodable {
             struct Subscription: Decodable { let token: String? }
             let data: Subscription?
@@ -753,10 +791,14 @@ class TAKRestAPIClient: ObservableObject {
         return (try? JSONDecoder().decode(Envelope.self, from: data))?.data?.token
     }
 
-    /// Unsubscribe from a mission
-    func unsubscribeMission(name: String, uid: String) async throws {
-        let endpoint = "/Marti/api/missions/\(Self.pathSegment(name))/subscription?uid=\(Self.queryValue(uid))"
-        _ = try await delete(endpoint: endpoint)
+    /// Unsubscribe from a mission. A password-protected mission needs the
+    /// token its subscription was given.
+    func unsubscribeMission(name: String, uid: String, token: String? = nil) async throws {
+        // Without disconnectOnly=false, TAK Server answers 200 but keeps the
+        // subscription and only marks the device as disconnected.
+        let endpoint = "/Marti/api/missions/\(Self.pathSegment(name))/subscription?uid=\(Self.queryValue(uid))&disconnectOnly=false"
+        _ = try await delete(endpoint: endpoint,
+                             headers: token.map { ["MissionAuthorization": "Bearer \($0)"] })
     }
 
     /// Get mission CoT content
@@ -782,8 +824,9 @@ class TAKRestAPIClient: ObservableObject {
 
     /// Retrieve list of available data packages
     func getDataPackages() async throws -> [TAKDataPackageInfo] {
+        // This endpoint ignores a keyword filter, so other files are dropped here.
         let data = try await get(endpoint: "/Marti/api/sync/search")
-        return try decodeDataPackagesResponse(data)
+        return try decodeDataPackagesResponse(data).filter(\.isDataPackage)
     }
 
     /// Download a data package by hash
@@ -1001,7 +1044,7 @@ class TAKRestAPIClient: ObservableObject {
         return try await performRequest(request)
     }
 
-    private func delete(endpoint: String) async throws -> Data {
+    private func delete(endpoint: String, headers: [String: String]? = nil) async throws -> Data {
         guard let config = configuration else {
             throw TAKAPIError.invalidConfiguration
         }
@@ -1014,6 +1057,11 @@ class TAKRestAPIClient: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let headers = headers {
+            for (key, value) in headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+        }
 
         apply(auth: &request)
         return try await performRequest(request)

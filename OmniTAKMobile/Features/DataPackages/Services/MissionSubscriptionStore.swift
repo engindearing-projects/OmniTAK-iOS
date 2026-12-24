@@ -190,6 +190,7 @@ final class MissionSubscriptionStore: ObservableObject {
         let subscription = MissionSubscription(serverId: serverId, name: name)
         subscriptions.removeAll { $0 == subscription }
         save()
+        let token = secrets.read(subscription.id)?.token
         secrets.remove(subscription.id)
         itemCounts[subscription.id] = nil
         notices[subscription.id] = nil
@@ -201,7 +202,7 @@ final class MissionSubscriptionStore: ObservableObject {
         do {
             let client = TAKRestAPIClient()
             _ = try await client.connect(to: server)
-            try await client.unsubscribeMission(name: name, uid: deviceUID())
+            try await client.unsubscribeMission(name: name, uid: deviceUID(), token: token)
             return true
         } catch {
             Self.log.error("mission \(name, privacy: .public): the server was not told of the unsubscribe — \(error.localizedDescription, privacy: .public)")

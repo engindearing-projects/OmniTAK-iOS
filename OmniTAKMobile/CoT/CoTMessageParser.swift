@@ -93,6 +93,7 @@ class CoTMessageParser {
 
     /// Parse a CoT XML message and return the appropriate event type
     static func parse(xml: String) -> CoTEventType? {
+        let xml = doubleQuotingAttributes(in: xml)
         // Extract type first to determine message category
         guard let eventType = extractAttribute("type", from: xml) else {
             print("CoTMessageParser: Failed to extract event type")
@@ -129,6 +130,7 @@ class CoTMessageParser {
     // MARK: - Position Update Parser
 
     static func parsePositionUpdate(xml: String) -> CoTEvent? {
+        let xml = doubleQuotingAttributes(in: xml)
         // Extract required fields
         let uid = extractAttribute("uid", from: xml)
         let typeStr = extractAttribute("type", from: xml)
@@ -268,6 +270,39 @@ class CoTMessageParser {
     }
 
     // MARK: - Helper Methods
+
+    /// XML allows an attribute value in single or double quotes, and TAK
+    /// Server 5.6 writes a mission's events with single ones (#219). The
+    /// patterns in this parser look for double quotes, so single-quoted
+    /// values are rewritten first. Text between tags is left alone.
+    static func doubleQuotingAttributes(in xml: String) -> String {
+        guard xml.contains("='") else { return xml }
+        var out = ""
+        out.reserveCapacity(xml.utf8.count)
+        var inTag = false
+        var quote: Character?
+        for character in xml {
+            if let open = quote {
+                if character == open {
+                    out.append("\"")
+                    quote = nil
+                } else if character == "\"" {
+                    out += "&quot;"
+                } else {
+                    out.append(character)
+                }
+                continue
+            }
+            if inTag, character == "'" || character == "\"" {
+                quote = character
+                out.append("\"")
+                continue
+            }
+            if character == "<" { inTag = true } else if character == ">" { inTag = false }
+            out.append(character)
+        }
+        return out
+    }
 
     private static func extractAttribute(_ name: String, from xml: String) -> String? {
         // Look for attribute pattern: name="value"
@@ -469,7 +504,8 @@ class CoTMessageParser {
         }
 
         // Must have uid and type attributes
-        guard xml.contains("uid=\"") && xml.contains("type=\"") else {
+        guard xml.contains("uid=\"") || xml.contains("uid='"),
+              xml.contains("type=\"") || xml.contains("type='") else {
             return false
         }
 
