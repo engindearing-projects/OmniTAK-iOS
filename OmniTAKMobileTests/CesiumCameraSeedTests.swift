@@ -244,3 +244,50 @@ final class CesiumCameraSeedTests: XCTestCase {
         XCTAssertNotNil(heightRange, "height must be a positive integer (no minus sign)")
     }
 }
+
+// MARK: - The operator's own Cesium ion token
+
+@MainActor
+final class CesiumIonKeyTests: XCTestCase {
+    private final class MemoryStore: CesiumIonKeyStoring {
+        var stored: String?
+        func read() -> String? { stored }
+        func write(_ key: String?) -> Bool { stored = key; return true }
+    }
+
+    private let token = "eyJhbGciOiJIUzI1NiJ9.test-token_1.abc"
+
+    func testNoTokenShipsWithTheApp() {
+        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "CesiumIonToken"))
+        XCTAssertEqual(MapEngine.standard, .mapbox2D)
+    }
+
+    func testASavedTokenIsTrimmedAndRememberedUntilRemoved() async throws {
+        let store = MemoryStore()
+        let key = CesiumIonKey(store: store, isRefused: { _ in false })
+        XCTAssertFalse(key.isSet)
+        try await key.save("  \(token)\n")
+        XCTAssertEqual(CesiumIonKey(store: store, isRefused: { _ in false }).value, token)
+        try key.remove()
+        XCTAssertFalse(key.isSet)
+        XCTAssertNil(store.stored)
+    }
+
+    func testARefusedTokenIsNotStored() async {
+        let store = MemoryStore()
+        let key = CesiumIonKey(store: store, isRefused: { _ in true })
+        do { try await key.save(token); XCTFail("a refused token was saved") } catch {
+            XCTAssertEqual(error as? CesiumIonKey.Problem, .refused)
+        }
+        XCTAssertNil(store.stored)
+        XCTAssertFalse(key.isSet)
+    }
+
+    /// The token is written into a script on the globe's page.
+    func testOnlyTokenCharactersAreAccepted() {
+        XCTAssertNil(CesiumIonKey.normalized("short"))
+        XCTAssertNil(CesiumIonKey.normalized("eyJhbGciOiJIUzI1NiJ9';alert(1);//"))
+        XCTAssertNil(CesiumIonKey.normalized("eyJhbGciOiJIUzI1NiJ9 in the middle"))
+        XCTAssertEqual(CesiumIonKey.normalized(token), token)
+    }
+}

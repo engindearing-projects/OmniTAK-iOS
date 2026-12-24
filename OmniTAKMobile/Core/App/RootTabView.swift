@@ -38,8 +38,8 @@ struct RootTabView: View {
     /// Where the bottom bar is, for the map's floating controls (see MapChromeLayout).
     @State private var barMeasure = BottomBarMeasure()
 
-    @AppStorage("mapEngine") private var mapEngineRaw: String = MapEngine.cesium3D.rawValue
-    private var mapEngine: MapEngine { MapEngine(rawValue: mapEngineRaw) ?? .cesium3D }
+    @AppStorage("mapEngine") private var mapEngineRaw: String = MapEngine.standard.rawValue
+    private var mapEngine: MapEngine { MapEngine(rawValue: mapEngineRaw) ?? .standard }
 
     init() {
         // The custom bar is the only bar we want; the system one would

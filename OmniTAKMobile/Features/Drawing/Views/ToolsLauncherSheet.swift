@@ -18,8 +18,8 @@ struct ToolsLauncherSheet: View {
     let onCustomize: () -> Void
     let onDismiss: () -> Void
 
-    @AppStorage("mapEngine") private var mapEngineRaw: String = MapEngine.cesium3D.rawValue
-    private var mapEngine: MapEngine { MapEngine(rawValue: mapEngineRaw) ?? .cesium3D }
+    @AppStorage("mapEngine") private var mapEngineRaw: String = MapEngine.standard.rawValue
+    private var mapEngine: MapEngine { MapEngine(rawValue: mapEngineRaw) ?? .standard }
 
     // Plugin gating — the Settings → Plugins toggles previously filtered
     // only the legacy 5x4 grid, so a "disabled" tool stayed one tap away

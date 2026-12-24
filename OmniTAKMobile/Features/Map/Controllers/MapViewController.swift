@@ -14,6 +14,8 @@ import WebKit
 enum MapEngine: String, CaseIterable, Identifiable, Codable {
     case cesium3D = "cesium_3d"
     case mapbox2D = "mapbox_2d"
+    /// 2D: the globe needs the operator's own Cesium ion token first.
+    static let standard = MapEngine.mapbox2D
     var id: String { rawValue }
     var displayName: String { self == .cesium3D ? "3D Globe" : "2D Map" }
     var icon: String { self == .cesium3D ? "globe.americas.fill" : "map.fill" }
@@ -77,6 +79,7 @@ struct ATAKMapView: View {
         center: CLLocationCoordinate2D(latitude: 38.8977, longitude: -77.0365), // Default: DC
         span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05)
     )
+    @ObservedObject private var cesiumIonKey = CesiumIonKey.shared
     @State private var showServerConfig = false
     @State private var showLayersPanel = false
     @State private var showDrawingPanel = false
@@ -98,8 +101,8 @@ struct ATAKMapView: View {
     // Mapbox 2D stays available as an offline / low-bandwidth fallback. The
     // operator can flip between them via the engineToggleFAB in the map's
     // bottom-left corner or from Settings.
-    @AppStorage("mapEngine") private var mapEngineRaw: String = MapEngine.cesium3D.rawValue
-    private var mapEngine: MapEngine { MapEngine(rawValue: mapEngineRaw) ?? .cesium3D }
+    @AppStorage("mapEngine") private var mapEngineRaw: String = MapEngine.standard.rawValue
+    private var mapEngine: MapEngine { MapEngine(rawValue: mapEngineRaw) ?? .standard }
     @ObservedObject private var pointDropAim = PointDropUIState.shared
     // (userCallsign is already declared further down; we reference it from
     // cesiumEngineView for the self-position label.)
@@ -1237,7 +1240,13 @@ struct ATAKMapView: View {
         ZStack {
             Group {
                 switch mapEngine {
-                case .cesium3D: cesiumEngineView
+                case .cesium3D:
+                    if cesiumIonKey.isSet {
+                        // A new token needs the page loaded again.
+                        cesiumEngineView.id(cesiumIonKey.value)
+                    } else {
+                        CesiumIonKeyRequiredView { mapEngineRaw = MapEngine.mapbox2D.rawValue }
+                    }
                 case .mapbox2D: mapboxEngineView
                 }
             }

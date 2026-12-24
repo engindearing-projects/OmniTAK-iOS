@@ -73,16 +73,6 @@ struct CesiumMapEvent {
     }
 }
 
-/// Cesium Ion access token, injected at build time from the gitignored
-/// Config.xcconfig via the Info.plist `CesiumIonToken` key — the exact same
-/// pattern as the Mapbox `MBXAccessToken`. NEVER hardcode the token in source:
-/// this repo is public. An empty token just means Ion-hosted assets (world
-/// terrain) don't load; the globe itself still renders.
-enum CesiumIonConfig {
-    static let token: String =
-        (Bundle.main.object(forInfoDictionaryKey: "CesiumIonToken") as? String) ?? ""
-}
-
 // MARK: - Issue #62 — 2D→3D camera seed math
 
 /// Pure conversion functions for seeding the Cesium camera from a Mapbox
@@ -1458,10 +1448,6 @@ struct CesiumMainMap: UIViewRepresentable {
         }
     }
 
-    /// Build-time injected — see `CesiumIonConfig`. Kept as a computed alias so
-    /// the HTML interpolation below reads the same as before the migration.
-    private static var cesiumIonToken: String { CesiumIonConfig.token }
-
     /// The bridge call that tells the page where the scale bar is. `null,null`
     /// clears it (the page measures at the screen center again).
     static func scaleAnchorJS(_ anchor: CGPoint?) -> String {
@@ -1473,15 +1459,15 @@ struct CesiumMainMap: UIViewRepresentable {
     /// resource — kept in lockstep with the Android copy at
     /// `OmniTAK-Android/app/src/main/assets/cesium_scene.html` (same file,
     /// same `__CESIUM_ION_TOKEN__` injection point). When you change one,
-    /// change both. The Ion token is injected at load time from
-    /// `CesiumIonConfig` (Config.xcconfig → Info.plist), never hardcoded.
+    /// change both. The Ion token is the operator's
+    /// own (`CesiumIonKey`), put in at load time.
     static var html: String {
         guard let url = Bundle.main.url(forResource: "cesium_scene", withExtension: "html"),
               let template = try? String(contentsOf: url, encoding: .utf8) else {
             assertionFailure("cesium_scene.html missing from app bundle")
             return ""
         }
-        return template.replacingOccurrences(of: "__CESIUM_ION_TOKEN__", with: cesiumIonToken)
+        return template.replacingOccurrences(of: "__CESIUM_ION_TOKEN__", with: CesiumIonKey.shared.value)
     }
 }
 

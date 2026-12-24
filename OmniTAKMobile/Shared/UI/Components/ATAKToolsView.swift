@@ -367,9 +367,8 @@ private struct CesiumWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
-    /// Build-time injected from the gitignored Config.xcconfig — single source
-    /// of truth is `CesiumIonConfig` (MapViewController.swift). Never hardcode.
-    private static var cesiumIonToken: String { CesiumIonConfig.token }
+    /// The operator's own token.
+    private static var cesiumIonToken: String { CesiumIonKey.shared.value }
 
     private static var html: String {
         """

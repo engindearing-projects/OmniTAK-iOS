@@ -10,14 +10,12 @@
 // CI: write Config.xcconfig before building, or pass values as build settings.
 
 // Empty defaults — let a clean clone / CI compile without any secrets.
-// (The Mapbox basemap needs a token to render tiles, and the Cesium 3D globe
-//  needs an Ion token for world terrain, but the app builds and runs without
-//  either; everything else works.)
+// (The Mapbox basemap needs a token to render tiles, but the app builds and runs
+//  without it. The Cesium 3D globe uses a token each operator adds in the app.)
 // Archives are the exception: the app target's "Check map tokens" phase stops
-// an archive when either token is empty, because that build would ship with a
+// an archive when that token is empty, because that build would ship with a
 // blank map (#199). Set ALLOW_EMPTY_MAP_TOKENS=YES to archive without them.
 MBX_ACCESS_TOKEN =
-CESIUM_ION_TOKEN =
 DEFAULT_P12_PASSWORD =
 
 // Real values live here (gitignored). Optional include: the "?" means no build
