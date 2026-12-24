@@ -739,34 +739,43 @@ class TAKRestAPIClient: ObservableObject {
         return try await getMission(name: trimmed)
     }
 
-    /// Subscribe to a mission
-    func subscribeMission(name: String, uid: String, password: String? = nil) async throws {
-        var endpoint = "/Marti/api/missions/\(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name)/subscription"
-        endpoint += "?uid=\(uid)"
-        var headers: [String: String]? = nil
-        if let password = password {
-            headers = ["MissionPassword": password]
+    /// Subscribes this device to a mission and returns the mission token,
+    /// when the server issues one.
+    @discardableResult
+    func subscribeMission(name: String, uid: String, password: String? = nil) async throws -> String? {
+        let endpoint = "/Marti/api/missions/\(Self.pathSegment(name))/subscription?uid=\(Self.queryValue(uid))"
+        let data = try await put(endpoint: endpoint, body: nil,
+                                 headers: password.map { ["MissionPassword": $0] })
+        struct Envelope: Decodable {
+            struct Subscription: Decodable { let token: String? }
+            let data: Subscription?
         }
-
-        _ = try await put(endpoint: endpoint, body: nil, headers: headers)
+        return (try? JSONDecoder().decode(Envelope.self, from: data))?.data?.token
     }
 
     /// Unsubscribe from a mission
     func unsubscribeMission(name: String, uid: String) async throws {
-        let endpoint = "/Marti/api/missions/\(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name)/subscription?uid=\(uid)"
+        let endpoint = "/Marti/api/missions/\(Self.pathSegment(name))/subscription?uid=\(Self.queryValue(uid))"
         _ = try await delete(endpoint: endpoint)
     }
 
     /// Get mission CoT content
-    func getMissionContent(name: String, password: String? = nil) async throws -> String {
-        let endpoint = "/Marti/api/missions/\(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name)/cot"
-        var headers: [String: String]? = nil
-        if let password = password {
-            headers = ["MissionPassword": password]
-        }
+    func getMissionContent(name: String, password: String? = nil, token: String? = nil) async throws -> String {
+        var headers: [String: String] = ["Accept": "application/xml"]
+        if let password { headers["MissionPassword"] = password }
+        if let token { headers["MissionAuthorization"] = "Bearer \(token)" }
 
-        let data = try await get(endpoint: endpoint, headers: headers)
+        let data = try await get(endpoint: "/Marti/api/missions/\(Self.pathSegment(name))/cot", headers: headers)
         return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// A mission name as one path segment: a slash in it must not start another.
+    private static func pathSegment(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? text
+    }
+
+    private static func queryValue(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+?#"))) ?? text
     }
 
     // MARK: - Data Packages API

@@ -148,4 +148,115 @@ final class MissionSyncTests: XCTestCase {
         } catch TAKAPIError.downloadFailed {
         }
     }
+
+    // MARK: Subscriptions
+
+    private final class MemorySecrets: MissionSecretStoring {
+        var stored: [String: MissionSecret] = [:]
+        func read(_ key: String) -> MissionSecret? { stored[key] }
+        func write(_ secret: MissionSecret, for key: String) { stored[key] = secret }
+        func remove(_ key: String) { stored[key] = nil }
+    }
+
+    private let cot = """
+    <?xml version="1.0"?><events>
+    <event version="2.0" uid="m-219-a" type="a-f-G" how="h-e" time="2026-12-01T10:00:00Z" start="2026-12-01T10:00:00Z" stale="2026-12-01T11:00:00Z">
+      <point lat="47.1" lon="-122.1" hae="0" ce="9999999" le="9999999"/><detail><contact callsign="Alpha"/></detail></event>
+    <event version="2.0" uid="m-219-b" type="b-m-p-w" how="h-e" time="2026-12-01T10:00:00Z" start="2026-12-01T10:00:00Z" stale="2026-12-01T11:00:00Z">
+      <point lat="47.2" lon="-122.2" hae="0" ce="9999999" le="9999999"/><detail><contact callsign="Bravo"/></detail></event>
+    <event version="2.0" uid="m-219-c" type="u-d-f" how="h-e" time="2026-12-01T10:00:00Z" start="2026-12-01T10:00:00Z" stale="2026-12-01T11:00:00Z">
+      <point lat="47.3" lon="-122.3" hae="0" ce="9999999" le="9999999"/><detail/></event>
+    </events>
+    """
+
+    /// A store wired to a loopback server that accepts subscriptions.
+    private func subscriptionRig(cotStatus: Int = 200) throws
+        -> (MissionSubscriptionStore, TAKServer, LoopbackMartiServer, MemorySecrets, UserDefaults) {
+        let server = try start()
+        let loopback = try XCTUnwrap(servers.last)
+        loopback.overrides["/Marti/api/missions/op one/subscription"] = (200, #"{"data":{"token":"tok-9"}}"#)
+        loopback.overrides["/Marti/api/missions/op%20one/subscription"] = (200, #"{"data":{"token":"tok-9"}}"#)
+        loopback.overrides["/Marti/api/missions/op%20one/cot"] = (cotStatus, cot)
+        let secrets = MemorySecrets()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "MissionSyncTests.\(UUID().uuidString)"))
+        TAKService.shared.cotEvents.removeAll { $0.uid.hasPrefix("m-219-") }
+        let store = MissionSubscriptionStore(defaults: defaults, secrets: secrets,
+                                             serverFor: { $0 == server.id ? server : nil },
+                                             deviceUID: { "IOS-TEST" })
+        return (store, server, loopback, secrets, defaults)
+    }
+
+    private var missionUIDs: [String] {
+        TAKService.shared.cotEvents.map(\.uid).filter { $0.hasPrefix("m-219-") }.sorted()
+    }
+
+    func testMissionCoTKeepsPointsAndCountsTheRest() {
+        let result = MissionCoT.events(from: cot)
+        XCTAssertEqual(result.events.map(\.uid), ["m-219-a", "m-219-b"])
+        XCTAssertEqual(result.skipped, 1)
+    }
+
+    func testSubscribePutsTaggedItemsOnTheMapAndIsRemembered() async throws {
+        let (store, server, loopback, secrets, defaults) = try subscriptionRig()
+        try await store.subscribe(serverId: server.id, name: "op one", password: "pw")
+
+        let key = MissionSubscription.key(serverId: server.id, name: "op one")
+        XCTAssertEqual(missionUIDs, ["m-219-a", "m-219-b"])
+        XCTAssertTrue(TAKService.shared.cotEvents.filter { $0.uid.hasPrefix("m-219-") }.allSatisfy { $0.mission == key })
+        XCTAssertEqual(store.itemCounts[key], 2)
+        XCTAssertEqual(secrets.stored[key], MissionSecret(token: "tok-9", password: "pw"))
+
+        let put = try XCTUnwrap(loopback.requests.first { $0.method == "PUT" })
+        XCTAssertEqual(put.query["uid"], "IOS-TEST")
+        XCTAssertEqual(put.headers["missionpassword"], "pw")
+        let get = try XCTUnwrap(loopback.requests.first { $0.path.hasSuffix("/cot") })
+        XCTAssertEqual(get.headers["missionauthorization"], "Bearer tok-9")
+
+        let reopened = MissionSubscriptionStore(defaults: defaults, secrets: secrets,
+                                                serverFor: { _ in server }, deviceUID: { "IOS-TEST" })
+        XCTAssertTrue(reopened.isSubscribed(serverId: server.id, name: "op one"))
+        TAKService.shared.cotEvents.removeAll { $0.uid.hasPrefix("m-219-") }
+        await reopened.restore(serverId: server.id)
+        XCTAssertEqual(missionUIDs, ["m-219-a", "m-219-b"], "items come back after a restart")
+        _ = await reopened.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+    }
+
+    func testUnsubscribeRemovesTheMissionItems() async throws {
+        let (store, server, loopback, secrets, _) = try subscriptionRig()
+        try await store.subscribe(serverId: server.id, name: "op one")
+        let told = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+        XCTAssertTrue(told)
+        XCTAssertEqual(missionUIDs, [])
+        XCTAssertTrue(store.subscriptions.isEmpty)
+        XCTAssertTrue(secrets.stored.isEmpty)
+        XCTAssertTrue(loopback.requests.contains { $0.method == "DELETE" })
+    }
+
+    func testUnsubscribeCanKeepTheItems() async throws {
+        let (store, server, _, _, _) = try subscriptionRig()
+        try await store.subscribe(serverId: server.id, name: "op one")
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: true)
+        XCTAssertEqual(missionUIDs, ["m-219-a", "m-219-b"])
+        TAKService.shared.cotEvents.removeAll { $0.uid.hasPrefix("m-219-") }
+    }
+
+    func testRefusedSubscriptionIsNotRemembered() async throws {
+        let (store, server, loopback, _, _) = try subscriptionRig()
+        loopback.overrides["/Marti/api/missions/op%20one/subscription"] = (403, "")
+        do {
+            try await store.subscribe(serverId: server.id, name: "op one", password: "wrong")
+            XCTFail("a refused subscription succeeded")
+        } catch {}
+        XCTAssertTrue(store.subscriptions.isEmpty)
+        XCTAssertEqual(missionUIDs, [])
+    }
+
+    func testFailedItemLoadIsReported() async throws {
+        let (store, server, _, _, _) = try subscriptionRig(cotStatus: 500)
+        try await store.subscribe(serverId: server.id, name: "op one")
+        let key = MissionSubscription.key(serverId: server.id, name: "op one")
+        XCTAssertTrue(store.isSubscribed(serverId: server.id, name: "op one"))
+        XCTAssertTrue(store.notices[key]?.contains("500") == true, store.notices[key] ?? "nil")
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+    }
 }

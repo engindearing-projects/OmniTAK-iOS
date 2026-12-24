@@ -226,6 +226,7 @@
 		66EDD846BBB4E19FA31C4F4C /* OmniTAKPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F7461A51CEB529C4EF2633B /* OmniTAKPlugin.swift */; };
 		67D3B55F33075F852EB28D49 /* TeamStorageManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800C09D831D949B6F1EDAEC8 /* TeamStorageManager.swift */; };
 		699963A931BB1144AA2450EB /* MissionSyncManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03640AD0D5107F1549F5ED69 /* MissionSyncManager.swift */; };
+		A21900000000000000000006 /* MissionSubscriptionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21900000000000000000005 /* MissionSubscriptionStore.swift */; };
 		6A462FF3940BB68E22278B37 /* SFFPG------.svg in Resources */ = {isa = PBXBuildFile; fileRef = 00359DE8F222FE7021D1936A /* SFFPG------.svg */; };
 		6AB2406C2D21637386B8FE1D /* CSREnrollmentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC2F34C8C26D8B010197EF8 /* CSREnrollmentService.swift */; };
 		6C86CCC544404088FB266892 /* TurnByTurnNavigationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 045FA9DC0AB1CBA9035D7E0B /* TurnByTurnNavigationView.swift */; };
@@ -556,6 +557,7 @@
 		01D0268915445A44EEC89107 /* RemoteIdTrack.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RemoteIdTrack.swift; path = OmniTAKMobile/Features/RemoteID/Models/RemoteIdTrack.swift; sourceTree = "<group>"; };
 		032A62EF89434562EEB3178B /* TrackModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TrackModels.swift; path = OmniTAKMobile/Features/Tracking/Models/TrackModels.swift; sourceTree = "<group>"; };
 		03640AD0D5107F1549F5ED69 /* MissionSyncManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MissionSyncManager.swift; path = OmniTAKMobile/Features/DataPackages/Services/MissionSyncManager.swift; sourceTree = "<group>"; };
+		A21900000000000000000005 /* MissionSubscriptionStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MissionSubscriptionStore.swift; path = OmniTAKMobile/Features/DataPackages/Services/MissionSubscriptionStore.swift; sourceTree = "<group>"; };
 		045FA9DC0AB1CBA9035D7E0B /* TurnByTurnNavigationView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TurnByTurnNavigationView.swift; path = OmniTAKMobile/Features/Navigation/Views/TurnByTurnNavigationView.swift; sourceTree = "<group>"; };
 		05AC64D605838B84290656CE /* SUSP-------.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SUSP-------.svg"; sourceTree = "<group>"; };
 		06968B4309853CB9BD15D16B /* MapOverlayCoordinator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MapOverlayCoordinator.swift; path = OmniTAKMobile/Features/Map/Controllers/MapOverlayCoordinator.swift; sourceTree = "<group>"; };
@@ -1301,6 +1303,7 @@
 			isa = PBXGroup;
 			children = (
 				03640AD0D5107F1549F5ED69 /* MissionSyncManager.swift */,
+				A21900000000000000000005 /* MissionSubscriptionStore.swift */,
 			);
 			name = Services;
 			sourceTree = "<group>";
@@ -3494,6 +3497,7 @@
 				A9F13CD1E9534A25ECA3B7A9 /* RasterOverlay.swift in Sources */,
 				11BA3FB0A26AA4AE1789CF30 /* MBTilesOverlay.swift in Sources */,
 				699963A931BB1144AA2450EB /* MissionSyncManager.swift in Sources */,
+				A21900000000000000000006 /* MissionSubscriptionStore.swift in Sources */,
 				B6DB49544A68E8CE29BAFEDC /* MissionSyncView.swift in Sources */,
 				A21900000000000000000002 /* ServerDataPackagesView.swift in Sources */,
 				61F47CA6368F4B4692FDE35B /* MissionCreationSheet.swift in Sources */,

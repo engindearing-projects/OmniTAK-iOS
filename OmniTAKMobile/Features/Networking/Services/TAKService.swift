@@ -1263,6 +1263,9 @@ struct CoTEvent {
     /// handler" (e.g. a freshly-built local event before ingest). Defaulted so
     /// every existing CoTEvent(...) call site keeps compiling.
     var receivedAt: Date? = nil
+    /// #219 — the subscribed mission (server id and name) that put this on the
+    /// map. Such items stay until unsubscribed. Local only.
+    var mission: String? = nil
     /// #180 — which transport carried this event (TAK server vs mesh vs local),
     /// tagged at the ingest point. Nil when unknown. Display/debug only — never
     /// rides the wire.

@@ -110,6 +110,8 @@ class CoTEventHandler: ObservableObject {
             // (other operators' own position reports) are left to it, so a max
             // age of 1 h or 2 h is not cut short by this hour. With Never this is
             // unchanged. The rule is in ContactMaxAge.hourlySweepRemoves.
+            // #219: a subscribed mission's items are not live reports.
+            if event.mission != nil { return false }
             return ContactMaxAge.hourlySweepRemoves(
                 event, cutoff: cutoffDate, maxAgeMinutes: maxAgeMinutes, selfUID: selfUID
             )
@@ -210,7 +212,10 @@ class CoTEventHandler: ObservableObject {
         if let service = takService {
             if let existingIndex = service.cotEvents.firstIndex(where: { $0.uid == event.uid }) {
                 // Update existing event with new position/data
-                service.cotEvents[existingIndex] = event
+                // #219: a live report of a mission item stays part of the mission.
+                var updated = event
+                updated.mission = service.cotEvents[existingIndex].mission
+                service.cotEvents[existingIndex] = updated
                 #if DEBUG
                 print("   🔄 Updated existing event for UID: \(event.uid)")
                 #endif

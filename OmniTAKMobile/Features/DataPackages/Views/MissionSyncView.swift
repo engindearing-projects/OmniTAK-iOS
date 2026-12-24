@@ -17,6 +17,12 @@ struct MissionSyncView: View {
     @ObservedObject private var manager = MissionSyncManager.shared
     /// The offline server whose full diagnosis is open (#169).
     @State private var failureDetail: MissionSyncFailureDetail?
+    @ObservedObject private var subscriptions = MissionSubscriptionStore.shared
+    /// The mission whose password is being asked for, or that is being left.
+    @State private var passwordFor: AggregatedMission?
+    @State private var leaving: AggregatedMission?
+    @State private var password = ""
+    @State private var subscribeError: String?
 
     private let accent = Color(hex: "#00BCD4")
 
@@ -52,6 +58,22 @@ struct MissionSyncView: View {
             }
         }
         .task { await manager.refreshAll() }
+        .alert("Mission password", isPresented: isShowing($passwordFor), presenting: passwordFor) { item in
+            SecureField("Password", text: $password)
+            Button("Subscribe") { subscribe(item, password: password) }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(item.mission.name)
+        }
+        .confirmationDialog(leaving?.mission.name ?? "", isPresented: isShowing($leaving),
+                            titleVisibility: .visible, presenting: leaving) { item in
+            Button("Reload items") { Task { await subscriptions.restore(serverId: item.serverId) } }
+            Button("Unsubscribe and remove items", role: .destructive) { unsubscribe(item, keepItems: false) }
+            Button("Unsubscribe and keep items") { unsubscribe(item, keepItems: true) }
+        }
+        .alert("Mission Sync", isPresented: isShowing($subscribeError), presenting: subscribeError) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { Text($0) }
         // Surface a newly-created mission immediately, without the user
         // pulling-to-refresh. MissionCreationSheet posts this notification
         // on success (iOS issue #14 MVP).
@@ -158,23 +180,86 @@ struct MissionSyncView: View {
 
     private var missionsSection: some View {
         Section("MISSIONS (\(manager.allMissions.count))") {
-            ForEach(manager.allMissions) { item in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(item.mission.name).font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
-                        Spacer()
-                        serverBadge(item.serverName)
-                    }
-                    if let desc = item.mission.description, !desc.isEmpty {
-                        Text(desc).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(2)
-                    }
-                    if let n = item.mission.contents?.count, n > 0 {
-                        Text("\(n) item\(n == 1 ? "" : "s")").font(.system(size: 11)).foregroundColor(accent)
-                    }
-                }
-                .padding(.vertical, 2)
+            ForEach(sortedMissions) { item in
+                Button { tapped(item) } label: { missionRow(item) }
+                    .buttonStyle(.plain)
             }
         }
+    }
+
+    /// Subscribed missions first.
+    private var sortedMissions: [AggregatedMission] {
+        let all = manager.allMissions
+        return all.filter(isSubscribed) + all.filter { !isSubscribed($0) }
+    }
+
+    private func isSubscribed(_ item: AggregatedMission) -> Bool {
+        subscriptions.isSubscribed(serverId: item.serverId, name: item.mission.name)
+    }
+
+    private func missionRow(_ item: AggregatedMission) -> some View {
+        let key = MissionSubscription.key(serverId: item.serverId, name: item.mission.name)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                if subscriptions.busy.contains(key) {
+                    ProgressView().scaleEffect(0.7)
+                } else if isSubscribed(item) {
+                    Image(systemName: "checkmark.circle.fill").foregroundColor(accent)
+                } else if item.mission.passwordProtected {
+                    Image(systemName: "lock.fill").foregroundColor(.secondary)
+                }
+                Text(item.mission.name).font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
+                Spacer()
+                serverBadge(item.serverName)
+            }
+            if let desc = item.mission.description, !desc.isEmpty {
+                Text(desc).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(2)
+            }
+            if let count = subscriptions.itemCounts[key] {
+                Text("Subscribed · \(count) item\(count == 1 ? "" : "s") on the map")
+                    .font(.system(size: 11)).foregroundColor(accent)
+            } else if let n = item.mission.contents?.count, n > 0 {
+                Text("\(n) file\(n == 1 ? "" : "s")").font(.system(size: 11)).foregroundColor(accent)
+            }
+            if let notice = subscriptions.notices[key] {
+                Text(notice).font(.system(size: 11)).foregroundColor(.orange)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private func tapped(_ item: AggregatedMission) {
+        if isSubscribed(item) {
+            leaving = item
+        } else if item.mission.passwordProtected {
+            password = ""
+            passwordFor = item
+        } else {
+            subscribe(item, password: nil)
+        }
+    }
+
+    private func subscribe(_ item: AggregatedMission, password: String?) {
+        Task {
+            do {
+                try await subscriptions.subscribe(serverId: item.serverId, name: item.mission.name, password: password)
+            } catch {
+                subscribeError = "Could not subscribe to \(item.mission.name): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func unsubscribe(_ item: AggregatedMission, keepItems: Bool) {
+        Task {
+            if await !subscriptions.unsubscribe(serverId: item.serverId, name: item.mission.name, keepItems: keepItems) {
+                subscribeError = "Unsubscribed on this device, but the server could not be told."
+            }
+        }
+    }
+
+    private func isShowing<T>(_ value: Binding<T?>) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
     }
 
     private func serverBadge(_ name: String) -> some View {
