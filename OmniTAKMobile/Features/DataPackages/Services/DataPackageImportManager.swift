@@ -387,6 +387,8 @@ class DataPackageImportManager: ObservableObject {
             kSecAttrLabel as String: certificateLabel
         ]
         SecItemDelete(deleteQuery as CFDictionary)
+        // Nor may the chain of an earlier truststore of this name stay trusted.
+        EnrolledCAChain.save([derData], caName: certificateLabel)
 
         let status = SecItemAdd(addQuery as CFDictionary, nil)
 

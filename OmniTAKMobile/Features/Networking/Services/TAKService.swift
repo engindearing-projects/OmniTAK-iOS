@@ -1102,6 +1102,17 @@ class DirectTCPSender {
     /// Static + internal (not private): TAKAPIConfiguration derives the
     /// REST session's CA-anchored trust mode from the same truststore.
     static func loadCACertificates(name: String) -> [SecCertificate]? {
+        guard var certificates = storedCACertificates(name: name) else { return nil }
+        // The label finds a truststore's first certificate only. The rest are
+        // in the chain recorded for it.
+        let known = Set(certificates.map { SecCertificateCopyData($0) as Data })
+        certificates += (EnrolledCAChain.load(caName: name) ?? []).filter {
+            !known.contains(SecCertificateCopyData($0) as Data)
+        }
+        return certificates
+    }
+
+    private static func storedCACertificates(name: String) -> [SecCertificate]? {
         #if DEBUG
         print("🔐 Looking for CA certificate with label: \(name)")
         #endif

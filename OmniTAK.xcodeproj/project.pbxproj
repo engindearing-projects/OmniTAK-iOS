@@ -113,6 +113,7 @@
 		8F09161A0334DFDCDF9EC2CA /* ContactMaxAgeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7453BA22EB2AC22B71D1C11 /* ContactMaxAgeMonitor.swift */; };
 		0074AE9341FEA581692BE88C /* ContactMaxAge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668FB4AE260A96EBEFFF8451 /* ContactMaxAge.swift */; };
 		2EA7B6EBC0683F9B2FE87994 /* CertificateImportPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9AB820E688425E45EE60103 /* CertificateImportPipeline.swift */; };
+		A220000000000000000000A1 /* PKCS12CertificateReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A220000000000000000000A2 /* PKCS12CertificateReader.swift */; };
 		2F28591B9FC564C3E5B232CC /* DrawingToolsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FCF30C181516B0451F11577 /* DrawingToolsPanel.swift */; };
 		2F9034902998C844AA7E4C4F /* SUSP-------.svg in Resources */ = {isa = PBXBuildFile; fileRef = 05AC64D605838B84290656CE /* SUSP-------.svg */; };
 		3026CC323DB5601B76A69A3C /* RemoteIdAppBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA65513B351E6E8D864A945A /* RemoteIdAppBridge.swift */; };
@@ -914,6 +915,7 @@
 		B8774BEAA28E7885F7C95134 /* VideoStreamService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = VideoStreamService.swift; path = OmniTAKMobile/Features/Video/Services/VideoStreamService.swift; sourceTree = "<group>"; };
 		B8AAA78CAAD03A3A7BCAB749 /* RadialMenuPresets.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RadialMenuPresets.swift; path = OmniTAKMobile/Shared/UI/RadialMenu/RadialMenuPresets.swift; sourceTree = "<group>"; };
 		B9AB820E688425E45EE60103 /* CertificateImportPipeline.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CertificateImportPipeline.swift; path = OmniTAKMobile/Features/Networking/Managers/CertificateImportPipeline.swift; sourceTree = "<group>"; };
+		A220000000000000000000A2 /* PKCS12CertificateReader.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PKCS12CertificateReader.swift; path = OmniTAKMobile/Features/Networking/Managers/PKCS12CertificateReader.swift; sourceTree = "<group>"; };
 		BA0E8333659DB4D3BE2BF699 /* TAKService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TAKService.swift; path = OmniTAKMobile/Features/Networking/Services/TAKService.swift; sourceTree = "<group>"; };
 		BB60064E792FB6F9F1338346 /* DiagnosticsLogView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = DiagnosticsLogView.swift; path = OmniTAKMobile/Features/Settings/Views/DiagnosticsLogView.swift; sourceTree = "<group>"; };
 		1C24986ED67F142D382532D8 /* TAKLinkLiveness.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TAKLinkLiveness.swift; path = OmniTAKMobile/Features/Networking/Services/TAKLinkLiveness.swift; sourceTree = "<group>"; };
@@ -1727,6 +1729,7 @@
 				3B8D46995079943866D66720 /* CSRGenerator.swift */,
 				1B2F1E34DA7072A77EB08259 /* CertificateFormatConverter.swift */,
 				B9AB820E688425E45EE60103 /* CertificateImportPipeline.swift */,
+				A220000000000000000000A2 /* PKCS12CertificateReader.swift */,
 			);
 			name = Managers;
 			sourceTree = "<group>";
@@ -3429,6 +3432,7 @@
 				C5531F2B04C6EA133FDDF3E6 /* CSRGenerator.swift in Sources */,
 				3FEAC7E3EE536548FBB0F37D /* CertificateFormatConverter.swift in Sources */,
 				2EA7B6EBC0683F9B2FE87994 /* CertificateImportPipeline.swift in Sources */,
+				A220000000000000000000A1 /* PKCS12CertificateReader.swift in Sources */,
 				7931902509B5936FBA2B5226 /* ServersView.swift in Sources */,
 				DA38337220E9661125D0036D /* DeepLinkHandler.swift in Sources */,
 				38FCC16B78867B6617B2B329 /* ServerValidator.swift in Sources */,

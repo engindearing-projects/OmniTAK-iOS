@@ -65,6 +65,7 @@ private enum CertificateTestCleanup {
         for saved in CertificateManager.shared.certificates where saved.name.hasPrefix(prefix) {
             CertificateManager.shared.deleteCertificate(id: saved.id)
             forgetKeychainItems(labelled: "\(saved.name)-ca")
+            EnrolledCAChain.remove(caName: "\(saved.name)-ca")
             for name in ["\(saved.name).p12", "\(saved.name)-ca.p12"] {
                 try? FileManager.default.removeItem(at: documentsCertificates.appendingPathComponent(name))
             }
@@ -119,12 +120,9 @@ final class EnrollmentCertificateStorageTests: XCTestCase {
         CertificateTestCleanup.forgetEnrollments()
     }
 
-    /// The truststore given here is a second copy of the client file. iOS returns nothing for a
-    /// .p12 with no private key in it, so a real truststore stops the enrollment before the
-    /// step these tests are about.
     private func enroll() async throws -> String {
         try await CertificateEnrollmentService().importCertificates(
-            trustStoreData: CertificateFixtures.userP12,
+            trustStoreData: CertificateFixtures.truststoreP12,
             userCertData: CertificateFixtures.userP12,
             password: CertificateFixtures.password,
             serverHost: CertificateTestCleanup.enrollmentHost
@@ -139,6 +137,13 @@ final class EnrollmentCertificateStorageTests: XCTestCase {
                        "the client certificate was written to Documents, where the Files app shows it")
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("\(alias)-ca.p12").path),
                        "the truststore was written to Documents")
+    }
+
+    func testTheEnrolledTruststoreIsLoadedForTheServer() async throws {
+        let alias = try await enroll()
+        let anchors = try XCTUnwrap(DirectTCPSender.loadCACertificates(name: "\(alias)-ca"))
+        XCTAssertEqual(anchors.map { SecCertificateCopyData($0) as Data },
+                       [SecCertificateCopyData(CertificateFixtures.certificateChain[1]) as Data])
     }
 
     /// A guard for what did not change: the saved certificate is the one a connection loads.

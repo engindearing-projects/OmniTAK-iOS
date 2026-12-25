@@ -269,3 +269,91 @@ class ConnectionProtocolTests: XCTestCase {
         XCTAssertNotEqual(ConnectionProtocol.udp, ConnectionProtocol.tls)
     }
 }
+
+// MARK: - Truststores
+
+/// A truststore is a .p12 with certificates and no private key. iOS accepts one and returns
+/// nothing from it, so the app reads the certificates itself.
+final class TruststoreImportTests: XCTestCase {
+
+    private let label = "truststore-import-tests"
+    private let otherLabel = "truststore-import-tests-other"
+    private let password = CertificateFixtures.password
+
+    override func setUp() { super.setUp(); forget() }
+    override func tearDown() { forget(); super.tearDown() }
+
+    private func forget() {
+        CertificateFixtures.removeFromKeychain()
+        for name in [label, otherLabel] { EnrolledCAChain.remove(caName: name) }
+    }
+
+    private func der(_ certificates: [SecCertificate]?) -> [Data] {
+        (certificates ?? []).map { SecCertificateCopyData($0) as Data }
+    }
+
+    private var user: Data { der(CertificateFixtures.certificateChain)[0] }
+    private var ca: Data { der(CertificateFixtures.certificateChain)[1] }
+
+    func testEveryEncryptionIsRead() {
+        for (name, file) in [("3DES", CertificateFixtures.truststoreP12), ("RC2-40", CertificateFixtures.truststoreRC2P12),
+                             ("keytool", CertificateFixtures.truststoreKeytoolP12)] {
+            XCTAssertEqual(der(PKCS12CertificateReader.certificates(in: file, password: password)), [ca], name)
+        }
+        XCTAssertEqual(der(PKCS12CertificateReader.certificates(in: CertificateFixtures.truststoreTwoCertificatesP12,
+                                                                password: password)), [ca, user], "AES-256")
+    }
+
+    func testAFileWithAPrivateKeyIsNotATruststore() {
+        XCTAssertNil(PKCS12CertificateReader.certificates(in: CertificateFixtures.userP12, password: password))
+    }
+
+    func testDamagedFilesAreRefused() {
+        let file = CertificateFixtures.truststoreRC2P12
+        for length in stride(from: 0, to: file.count - 60, by: 7) {
+            XCTAssertNil(PKCS12CertificateReader.certificates(in: file.prefix(length), password: password))
+        }
+        for index in 0..<80 {  // the headers, where a wrong length does the most harm
+            var damaged = file
+            damaged[index] ^= 0xff
+            _ = PKCS12CertificateReader.certificates(in: damaged, password: password)
+        }
+        XCTAssertNil(PKCS12CertificateReader.certificates(in: file, password: "wrong"))
+    }
+
+    func testTheWrongPasswordIsReported() {
+        XCTAssertThrowsError(try CertificateImportPipeline.parsePKCS12(CertificateFixtures.truststoreRC2P12, password: "wrong")) {
+            guard case CertificateImportError.invalidPassword = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testAnImportedTruststoreIsLoadedByName() async throws {
+        let result = try await CertificateImportPipeline().importCertificate(
+            CertificateFixtures.truststoreRC2P12, password: password, label: label)
+        XCTAssertNil(result.identity)
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+    }
+
+    func testEveryCertificateOfATruststoreIsLoaded() async throws {
+        _ = try await CertificateImportPipeline().importCertificate(
+            CertificateFixtures.truststoreTwoCertificatesP12, password: password, label: label)
+        XCTAssertEqual(Set(der(DirectTCPSender.loadCACertificates(name: label))), [ca, user])
+    }
+
+    /// The keychain holds a certificate once, under the first server's label.
+    func testTwoServersCanTrustTheSameCA() async throws {
+        for name in [label, otherLabel] {
+            _ = try await CertificateImportPipeline().importCertificate(
+                CertificateFixtures.truststoreRC2P12, password: password, label: name)
+        }
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: otherLabel)), [ca])
+    }
+
+    func testANewTruststoreReplacesTheOldOneOfThatName() async throws {
+        let pipeline = CertificateImportPipeline()
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreTwoCertificatesP12, password: password, label: label)
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreRC2P12, password: password, label: label)
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+    }
+}
