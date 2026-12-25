@@ -3624,7 +3624,7 @@
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "";
-				TEST_TARGET_NAME = OmniTAKMobile;
+				TEST_TARGET_NAME = OmniTAK;
 			};
 			name = Debug;
 		};
@@ -3647,7 +3647,7 @@
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "";
-				TEST_TARGET_NAME = OmniTAKMobile;
+				TEST_TARGET_NAME = OmniTAK;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
