@@ -20,7 +20,7 @@ struct MissionSyncView: View {
     @ObservedObject private var subscriptions = MissionSubscriptionStore.shared
     /// The mission whose password is being asked for, or that is being left.
     @State private var passwordFor: AggregatedMission?
-    @State private var leaving: AggregatedMission?
+    @State private var leaving: MissionSubscription?
     @State private var password = ""
     @State private var subscribeError: String?
 
@@ -65,7 +65,7 @@ struct MissionSyncView: View {
         } message: { item in
             Text(item.mission.name)
         }
-        .confirmationDialog(leaving?.mission.name ?? "", isPresented: isShowing($leaving),
+        .confirmationDialog(leaving?.name ?? "", isPresented: isShowing($leaving),
                             titleVisibility: .visible, presenting: leaving) { item in
             Button("Reload items") { Task { await subscriptions.restore(serverId: item.serverId) } }
             Button("Unsubscribe and remove items", role: .destructive) { unsubscribe(item, keepItems: false) }
@@ -87,14 +87,15 @@ struct MissionSyncView: View {
         // During the very first refresh (sessions empty + isRefreshing), show a
         // loading indicator instead of the "No servers enabled" empty-state.
         // This eliminates the blank-page flash on first open (iOS #10 sub-issue 2).
-        if manager.isRefreshing && manager.enabledCount == 0 {
+        if manager.isRefreshing && manager.enabledCount == 0 && unlisted.isEmpty {
             initialLoadingView
-        } else if manager.enabledCount == 0 {
+        } else if manager.enabledCount == 0 && unlisted.isEmpty {
             emptyState
         } else {
             List {
                 serversSection
                 if !manager.allMissions.isEmpty { missionsSection }
+                if !unlisted.isEmpty { unlistedSection }
             }
             .listStyle(.insetGrouped)
             .refreshable { await manager.refreshAll() }
@@ -187,6 +188,44 @@ struct MissionSyncView: View {
         }
     }
 
+    private var unlisted: [MissionSubscription] { subscriptions.unlisted(in: manager.sessions) }
+
+    /// Subscriptions the lists above do not show, so that they can still be ended.
+    private var unlistedSection: some View {
+        Section("SUBSCRIBED, NOT AVAILABLE NOW (\(unlisted.count))") {
+            ForEach(unlisted) { item in
+                Button { leaving = item } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Image(systemName: "checkmark.circle").foregroundColor(.secondary)
+                            Text(item.name).font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
+                            Spacer()
+                            if let server = ServerManager.shared.servers.first(where: { $0.id == item.serverId }) {
+                                serverBadge(server.name)
+                            }
+                        }
+                        subscriptionLines(item.id)
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// Items on the map, and why the last load was incomplete.
+    @ViewBuilder
+    private func subscriptionLines(_ key: String) -> some View {
+        if let count = subscriptions.itemCounts[key] {
+            Text("Subscribed · \(count) item\(count == 1 ? "" : "s") on the map")
+                .font(.system(size: 11)).foregroundColor(accent)
+        }
+        if let notice = subscriptions.notices[key] {
+            Text(notice).font(.system(size: 11)).foregroundColor(.orange)
+        }
+    }
+
     /// Subscribed missions first.
     private var sortedMissions: [AggregatedMission] {
         let all = manager.allMissions
@@ -215,15 +254,10 @@ struct MissionSyncView: View {
             if let desc = item.mission.description, !desc.isEmpty {
                 Text(desc).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(2)
             }
-            if let count = subscriptions.itemCounts[key] {
-                Text("Subscribed · \(count) item\(count == 1 ? "" : "s") on the map")
-                    .font(.system(size: 11)).foregroundColor(accent)
-            } else if let n = item.mission.contents?.count, n > 0 {
+            if subscriptions.itemCounts[key] == nil, let n = item.mission.contents?.count, n > 0 {
                 Text("\(n) file\(n == 1 ? "" : "s")").font(.system(size: 11)).foregroundColor(accent)
             }
-            if let notice = subscriptions.notices[key] {
-                Text(notice).font(.system(size: 11)).foregroundColor(.orange)
-            }
+            subscriptionLines(key)
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
@@ -231,7 +265,7 @@ struct MissionSyncView: View {
 
     private func tapped(_ item: AggregatedMission) {
         if isSubscribed(item) {
-            leaving = item
+            leaving = MissionSubscription(serverId: item.serverId, name: item.mission.name)
         } else if item.mission.passwordProtected {
             password = ""
             passwordFor = item
@@ -250,9 +284,9 @@ struct MissionSyncView: View {
         }
     }
 
-    private func unsubscribe(_ item: AggregatedMission, keepItems: Bool) {
+    private func unsubscribe(_ item: MissionSubscription, keepItems: Bool) {
         Task {
-            if await !subscriptions.unsubscribe(serverId: item.serverId, name: item.mission.name, keepItems: keepItems) {
+            if await !subscriptions.unsubscribe(serverId: item.serverId, name: item.name, keepItems: keepItems) {
                 subscribeError = "Unsubscribed on this device, but the server could not be told."
             }
         }

@@ -149,6 +149,11 @@ struct EnrolledServerAdoption: Equatable {
     }
 }
 
+extension Notification.Name {
+    /// A server was deleted; the object is its id. What other features keep for it goes too.
+    static let takServerDeleted = Notification.Name("takServerDeleted")
+}
+
 // MARK: - Server Manager
 
 class ServerManager: ObservableObject {
@@ -409,6 +414,7 @@ class ServerManager: ObservableObject {
         }
 
         saveServers()
+        NotificationCenter.default.post(name: .takServerDeleted, object: server.id)
         #if DEBUG
         print("🗑️ Deleted server: \(server.displayName)")
         #endif

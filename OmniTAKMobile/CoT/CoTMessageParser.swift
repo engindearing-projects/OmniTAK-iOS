@@ -281,7 +281,18 @@ class CoTMessageParser {
         out.reserveCapacity(xml.utf8.count)
         var inTag = false
         var quote: Character?
-        for character in xml {
+        var index = xml.startIndex
+        while index < xml.endIndex {
+            // Comments and CDATA hold text: an apostrophe there opens nothing.
+            if quote == nil, xml[index] == "<",
+               let (_, end) = [("<!--", "-->"), ("<![CDATA[", "]]>")].first(where: { xml[index...].hasPrefix($0.0) }) {
+                let close = xml.range(of: end, range: index..<xml.endIndex)?.upperBound ?? xml.endIndex
+                out += xml[index..<close]
+                index = close
+                continue
+            }
+            let character = xml[index]
+            index = xml.index(after: index)
             if let open = quote {
                 if character == open {
                     out.append("\"")

@@ -101,7 +101,20 @@ final class MissionSubscriptionStore: ObservableObject {
     private let deviceUID: () -> String
     private let service: TAKService
     private var connection: AnyCancellable?
+    private var deletions: AnyCancellable?
     private var connected: Set<UUID> = []
+
+    /// Goes up when a mission is unsubscribed. A load that began before then
+    /// must not put anything back.
+    private var generation: [String: Int] = [:]
+    /// The generation each running load belongs to.
+    private var loading: [String: Int] = [:]
+    /// Requests about one mission go to the server one at a time, in order.
+    private var locked: Set<String> = []
+    private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /// The token of a subscription that was given up before it was saved. The
+    /// server wants it to end the subscription.
+    private var unsavedTokens: [String: String] = [:]
 
     private static let storageKey = "missionSubscriptions"
     private static let log = Logger(subsystem: "com.omnitak.mobile", category: "mission.subscribe")
@@ -118,6 +131,10 @@ final class MissionSubscriptionStore: ObservableObject {
         self.service = service
         subscriptions = defaults.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode([MissionSubscription].self, from: $0) } ?? []
+        deletions = NotificationCenter.default.publisher(for: .takServerDeleted)
+            .compactMap { $0.object as? UUID }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.forgetServer($0) }
     }
 
     func isSubscribed(serverId: UUID, name: String) -> Bool {
@@ -143,10 +160,13 @@ final class MissionSubscriptionStore: ObservableObject {
 
     func restore(serverId: UUID) async {
         for subscription in subscriptions where subscription.serverId == serverId {
+            // The list can change while an earlier mission is loading.
+            guard subscriptions.contains(subscription) else { continue }
             do {
                 try await subscribe(serverId: serverId, name: subscription.name,
                                     password: secrets.read(subscription.id)?.password)
             } catch {
+                guard subscriptions.contains(subscription) else { continue }
                 notices[subscription.id] = "Could not reload: \(error.localizedDescription)"
                 Self.log.error("mission \(subscription.name, privacy: .public): reload failed — \(error.localizedDescription, privacy: .public)")
             }
@@ -155,30 +175,53 @@ final class MissionSubscriptionStore: ObservableObject {
 
     /// Subscribes (or renews a subscription) and loads the mission's items.
     /// Throws when the server refuses the subscription; a failure to load
-    /// the items afterwards is reported in `notices` instead.
+    /// the items afterwards is reported in `notices` instead. Does nothing
+    /// more once the mission is unsubscribed or its server deleted.
     func subscribe(serverId: UUID, name: String, password: String? = nil) async throws {
         let subscription = MissionSubscription(serverId: serverId, name: name)
-        guard !busy.contains(subscription.id), let server = serverFor(serverId) else { return }
-        busy.insert(subscription.id)
-        defer { busy.remove(subscription.id) }
+        let key = subscription.id
+        let started = generation[key, default: 0]
+        guard loading[key] != started, let server = serverFor(serverId) else { return }
+        loading[key] = started
+        busy.insert(key)
+        await lock(key)
+        defer {
+            unlock(key)
+            if loading[key] == started {
+                loading[key] = nil
+                busy.remove(key)
+            }
+        }
+        func isCurrent() -> Bool { generation[key, default: 0] == started }
+        guard isCurrent() else { return }
 
         let client = TAKRestAPIClient()
-        _ = try await client.connect(to: server)
-        let token = try await client.subscribeMission(name: name, uid: deviceUID(), password: password)
-            ?? secrets.read(subscription.id)?.token
-
-        secrets.write(MissionSecret(token: token, password: password), for: subscription.id)
+        do {
+            _ = try await client.connect(to: server)
+            guard isCurrent() else { return }
+            let issued = try await client.subscribeMission(name: name, uid: deviceUID(), password: password)
+            guard isCurrent() else {
+                unsavedTokens[key] = issued
+                return
+            }
+            secrets.write(MissionSecret(token: issued ?? secrets.read(key)?.token, password: password), for: key)
+        } catch {
+            guard isCurrent() else { return }
+            throw error
+        }
         if !subscriptions.contains(subscription) {
             subscriptions.append(subscription)
             save()
         }
 
         do {
-            let xml = try await client.getMissionContent(name: name, password: password, token: token)
-            guard subscriptions.contains(subscription) else { return }
-            apply(MissionCoT.events(from: xml), to: subscription, server: server)
+            let xml = try await client.getMissionContent(name: name, password: password, token: secrets.read(key)?.token)
+            let result = await Task.detached { MissionCoT.events(from: xml) }.value
+            guard isCurrent() else { return }
+            apply(result, to: subscription, server: server)
         } catch {
-            notices[subscription.id] = "Subscribed, but the items could not be loaded: \(error.localizedDescription)"
+            guard isCurrent() else { return }
+            notices[key] = "Subscribed, but the items could not be loaded: \(error.localizedDescription)"
             Self.log.error("mission \(name, privacy: .public): load failed — \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -188,15 +231,15 @@ final class MissionSubscriptionStore: ObservableObject {
     @discardableResult
     func unsubscribe(serverId: UUID, name: String, keepItems: Bool) async -> Bool {
         let subscription = MissionSubscription(serverId: serverId, name: name)
-        subscriptions.removeAll { $0 == subscription }
-        save()
-        let token = secrets.read(subscription.id)?.token
-        secrets.remove(subscription.id)
-        itemCounts[subscription.id] = nil
-        notices[subscription.id] = nil
-        if !keepItems {
-            service.cotEvents.removeAll { $0.mission == subscription.id }
-        }
+        let key = subscription.id
+        let saved = secrets.read(key)?.token
+        forget(subscription, keepItems: keepItems)
+
+        // A load that is still running may be about to subscribe on the server,
+        // so the server is told after it.
+        await lock(key)
+        defer { unlock(key) }
+        let token = unsavedTokens.removeValue(forKey: key) ?? saved
 
         guard let server = serverFor(serverId) else { return false }
         do {
@@ -210,27 +253,102 @@ final class MissionSubscriptionStore: ObservableObject {
         }
     }
 
+    /// Forgets every mission of a server that has been deleted, with its
+    /// items, passwords and tokens.
+    func forgetServer(_ serverId: UUID) {
+        for subscription in subscriptions where subscription.serverId == serverId {
+            forget(subscription, keepItems: false)
+        }
+        // One that is still being subscribed for the first time is not in the list.
+        for key in loading.keys where key.hasPrefix("\(serverId.uuidString):") {
+            generation[key, default: 0] += 1
+        }
+    }
+
+    /// Subscriptions that no server row lists: the server is offline, switched
+    /// off or deleted, or no longer has the mission.
+    func unlisted(in sessions: [ServerSyncSession]) -> [MissionSubscription] {
+        subscriptions.filter { subscription in
+            guard let session = sessions.first(where: { $0.serverId == subscription.serverId }) else { return true }
+            return session.status != .checking && !session.missions.contains { $0.name == subscription.name }
+        }
+    }
+
+    private func forget(_ subscription: MissionSubscription, keepItems: Bool) {
+        let key = subscription.id
+        generation[key, default: 0] += 1
+        busy.remove(key)
+        subscriptions.removeAll { $0 == subscription }
+        save()
+        secrets.remove(key)
+        itemCounts[key] = nil
+        notices[key] = nil
+        if !keepItems {
+            var events = service.cotEvents
+            Self.remove(key, from: &events)
+            service.cotEvents = events
+        }
+    }
+
+    /// Takes a mission's items out, except those that another mission has or
+    /// that were also reported live.
+    private static func remove(_ key: String, from events: inout [CoTEvent]) {
+        for index in events.indices { events[index].missions.remove(key) }
+        events.removeAll { $0.isOnlyFromMission && $0.missions.isEmpty }
+    }
+
     /// Replaces the mission's items on the map with what the server has now.
-    /// A uid already on the map from live traffic is left alone: the live
-    /// report is newer, and unsubscribing must not remove it.
+    /// A uid already on the map from live traffic keeps its position: the live
+    /// report is newer.
     private func apply(_ result: (events: [CoTEvent], skipped: Int), to subscription: MissionSubscription, server: TAKServer) {
+        let key = subscription.id
+        let current = Set(result.events.map(\.uid))
         var events = service.cotEvents
-        events.removeAll { $0.mission == subscription.id }
-        var present = Set(events.map(\.uid))
-        var added = 0
-        for var event in result.events where !present.contains(event.uid) {
-            event.mission = subscription.id
-            event.receivedAt = Date()
+        var gone = events.filter { !current.contains($0.uid) }
+        Self.remove(key, from: &gone)
+        events = gone + events.filter { current.contains($0.uid) }
+
+        var positions = Dictionary(events.enumerated().map { ($1.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        for var event in result.events {
+            // A device's position is as old as its report, not as this download.
+            // A point someone placed does not age, so it gets no time.
+            event.receivedAt = event.how?.lowercased().hasPrefix("m-") == true ? min(event.time, Date()) : nil
             event.source = .takServer("\(server.name) · \(subscription.name)")
-            events.append(event)
-            present.insert(event.uid)
-            added += 1
+            event.missions = [key]
+            event.isOnlyFromMission = true
+            if let index = positions[event.uid] {
+                if events[index].isOnlyFromMission {
+                    event.missions.formUnion(events[index].missions)
+                    events[index] = event
+                } else {
+                    events[index].missions.insert(key)
+                }
+            } else {
+                positions[event.uid] = events.count
+                events.append(event)
+            }
         }
         service.cotEvents = events
-        itemCounts[subscription.id] = added
-        notices[subscription.id] = result.skipped > 0
+        itemCounts[key] = current.count
+        notices[key] = result.skipped > 0
             ? "Items that cannot be shown on the map yet: \(result.skipped)"
             : nil
+    }
+
+    private func lock(_ key: String) async {
+        if locked.insert(key).inserted { return }
+        await withCheckedContinuation { waiting[key, default: []].append($0) }
+    }
+
+    /// Hands over to the next in line, or frees the mission.
+    private func unlock(_ key: String) {
+        if var line = waiting[key], !line.isEmpty {
+            let next = line.removeFirst()
+            waiting[key] = line.isEmpty ? nil : line
+            next.resume()
+        } else {
+            locked.remove(key)
+        }
     }
 
     private func save() {

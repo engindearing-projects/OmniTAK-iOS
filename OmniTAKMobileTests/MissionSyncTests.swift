@@ -203,7 +203,7 @@ final class MissionSyncTests: XCTestCase {
 
         let key = MissionSubscription.key(serverId: server.id, name: "op one")
         XCTAssertEqual(missionUIDs, ["m-219-a", "m-219-b"])
-        XCTAssertTrue(TAKService.shared.cotEvents.filter { $0.uid.hasPrefix("m-219-") }.allSatisfy { $0.mission == key })
+        XCTAssertTrue(TAKService.shared.cotEvents.filter { $0.uid.hasPrefix("m-219-") }.allSatisfy { $0.missions == [key] })
         XCTAssertEqual(store.itemCounts[key], 2)
         XCTAssertEqual(secrets.stored[key], MissionSecret(token: "tok-9", password: "pw"))
 
@@ -260,6 +260,171 @@ final class MissionSyncTests: XCTestCase {
         XCTAssertTrue(store.isSubscribed(serverId: server.id, name: "op one"))
         XCTAssertTrue(store.notices[key]?.contains("500") == true, store.notices[key] ?? "nil")
         _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+    }
+
+    // MARK: Subscriptions that change while something else happens
+
+    private func event(_ uid: String) -> CoTEvent? { TAKService.shared.cotEvents.first { $0.uid == uid } }
+
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<250 where !condition() { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), what)
+    }
+
+    /// Unsubscribes while the reply to the first request matching `method` and `suffix` is held back.
+    private func unsubscribeDuring(_ method: String, _ suffix: String) async throws {
+        let (store, server, loopback, secrets, _) = try subscriptionRig()
+        try await store.subscribe(serverId: server.id, name: "op one", password: "pw")
+        let before = loopback.requests.count
+
+        let held = DispatchSemaphore(value: 0)
+        loopback.beforeReply = { if $0.method == method, $0.path.hasSuffix(suffix) { held.wait() } }
+        let reload = Task { await store.restore(serverId: server.id) }
+        try await waitUntil("the reload did not start") {
+            loopback.requests.dropFirst(before).contains { $0.method == method && $0.path.hasSuffix(suffix) }
+        }
+        let leave = Task { await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false) }
+        try await waitUntil("the subscription is still listed") { store.subscriptions.isEmpty }
+        loopback.beforeReply = nil
+        held.signal()
+        await reload.value
+        let told = await leave.value
+
+        XCTAssertTrue(told)
+        XCTAssertTrue(store.subscriptions.isEmpty, "the load subscribed again")
+        XCTAssertTrue(secrets.stored.isEmpty, "the load saved the password again")
+        XCTAssertEqual(missionUIDs, [], "the load put the items back")
+        XCTAssertTrue(store.busy.isEmpty)
+        XCTAssertEqual(loopback.requests.last { ["PUT", "DELETE"].contains($0.method) }?.method, "DELETE",
+                       "the server was left subscribed")
+        XCTAssertEqual(loopback.requests.last { $0.method == "DELETE" }?.headers["missionauthorization"], "Bearer tok-9")
+    }
+
+    func testUnsubscribingWhileSubscribingIsFinal() async throws { try await unsubscribeDuring("PUT", "/subscription") }
+    func testUnsubscribingWhileItemsLoadIsFinal() async throws { try await unsubscribeDuring("GET", "/cot") }
+
+    func testDeletingAServerForgetsItsMissions() async throws {
+        let (store, server, _, secrets, defaults) = try subscriptionRig()
+        try await store.subscribe(serverId: server.id, name: "op one", password: "pw")
+        let suite = try XCTUnwrap(UserDefaults(suiteName: "MissionSyncTests.\(UUID().uuidString)"))
+
+        ServerManager(defaults: suite).deleteServer(server)
+
+        try await waitUntil("the subscription is still there") { store.subscriptions.isEmpty }
+        XCTAssertEqual(missionUIDs, [])
+        XCTAssertTrue(secrets.stored.isEmpty)
+        XCTAssertTrue(MissionSubscriptionStore(defaults: defaults, secrets: secrets).subscriptions.isEmpty)
+    }
+
+    func testASubscriptionTheServerDoesNotListCanStillBeFound() async throws {
+        let (store, server, _, _, _) = try subscriptionRig()
+        try await store.subscribe(serverId: server.id, name: "op one")
+        func session(_ status: MissionServerStatus, _ missions: [String]) throws -> ServerSyncSession {
+            ServerSyncSession(serverId: server.id, serverName: "s", host: "h", status: status,
+                              missions: try missions.map { try decodeMission("{\"name\":\"\($0)\"}") })
+        }
+        XCTAssertEqual(store.unlisted(in: []).map(\.name), ["op one"], "server switched off")
+        XCTAssertEqual(store.unlisted(in: [try session(.offline(reason: "", detail: nil), [])]).count, 1)
+        XCTAssertEqual(store.unlisted(in: [try session(.online, ["another"])]).count, 1)
+        XCTAssertEqual(store.unlisted(in: [try session(.online, ["op one"])]).count, 0)
+        XCTAssertEqual(store.unlisted(in: [try session(.checking, [])]).count, 0, "not known yet")
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+    }
+
+    func testAReplyWithoutItemsKeepsWhatIsOnTheMap() async throws {
+        let (store, server, loopback, _, _) = try subscriptionRig()
+        let key = MissionSubscription.key(serverId: server.id, name: "op one")
+        try await store.subscribe(serverId: server.id, name: "op one")
+        for reply in ["", "<html><body>Sign in</body></html>"] {
+            loopback.overrides["/Marti/api/missions/op%20one/cot"] = (200, reply)
+            try await store.subscribe(serverId: server.id, name: "op one")
+            XCTAssertEqual(missionUIDs, ["m-219-a", "m-219-b"])
+            XCTAssertNotNil(store.notices[key])
+        }
+        // A mission that really is empty.
+        for reply in ["<?xml version='1.0'?><events></events>", "<events/>"] {
+            try await store.subscribe(serverId: server.id, name: "op one")
+            loopback.overrides["/Marti/api/missions/op%20one/cot"] = (200, reply)
+            try await store.subscribe(serverId: server.id, name: "op one")
+            XCTAssertEqual(missionUIDs, [])
+            XCTAssertNil(store.notices[key])
+            loopback.overrides["/Marti/api/missions/op%20one/cot"] = (200, cot)
+        }
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+    }
+
+    // MARK: Items on the map
+
+    private func liveEvent(_ uid: String, lat: Double) throws -> CoTEvent {
+        let xml = #"<event version="2.0" uid="\#(uid)" type="a-f-G" how="m-g" time="2026-12-01T10:00:00Z" start="2026-12-01T10:00:00Z" stale="2026-12-01T11:00:00Z"><point lat="\#(lat)" lon="1" hae="0" ce="1" le="1"/><detail><contact callsign="Live"/></detail></event>"#
+        return try XCTUnwrap(MissionCoT.events(from: xml).events.first)
+    }
+
+    func testAnItemSeenLiveBelongsToTheMissionAndSurvivesUnsubscribing() async throws {
+        let (store, server, _, _, _) = try subscriptionRig()
+        TAKService.shared.cotEvents.append(try liveEvent("m-219-a", lat: 10))
+        try await store.subscribe(serverId: server.id, name: "op one")
+
+        let key = MissionSubscription.key(serverId: server.id, name: "op one")
+        XCTAssertEqual(store.itemCounts[key], 2)
+        XCTAssertEqual(event("m-219-a")?.missions, [key], "the hourly sweep would remove it")
+        XCTAssertEqual(event("m-219-a")?.point.lat, 10, "the live report is newer")
+
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+        XCTAssertEqual(missionUIDs, ["m-219-a"], "a live contact was removed with the mission")
+        XCTAssertEqual(event("m-219-a")?.missions, [])
+        TAKService.shared.cotEvents.removeAll { $0.uid.hasPrefix("m-219-") }
+    }
+
+    func testAnItemOfTwoMissionsStaysUntilBothAreLeft() async throws {
+        let (store, server, loopback, _, _) = try subscriptionRig()
+        loopback.overrides["/Marti/api/missions/two/subscription"] = (200, "{}")
+        loopback.overrides["/Marti/api/missions/two/cot"] = (200, cot)
+        try await store.subscribe(serverId: server.id, name: "op one")
+        try await store.subscribe(serverId: server.id, name: "two")
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+        XCTAssertEqual(missionUIDs, ["m-219-a", "m-219-b"])
+        _ = await store.unsubscribe(serverId: server.id, name: "two", keepItems: false)
+        XCTAssertEqual(missionUIDs, [])
+    }
+
+    func testAMissionsOldPositionShowsItsAgeAndDoesNotExpire() async throws {
+        let (store, server, loopback, _, _) = try subscriptionRig()
+        loopback.overrides["/Marti/api/missions/op%20one/cot"] =
+            (200, "<events>" + cot.components(separatedBy: "<events>")[1].replacingOccurrences(of: #"type="a-f-G" how="h-e""#, with: #"type="a-f-G" how="m-g""#))
+        try await store.subscribe(serverId: server.id, name: "op one")
+
+        let old = try XCTUnwrap(event("m-219-a"))
+        XCTAssertEqual(old.receivedAt, old.time, "an old position is shown as just received")
+        XCTAssertNil(event("m-219-b")?.receivedAt, "a placed point does not age")
+        let outcome = ContactMaxAge.evaluate(now: Date(), maxAgeMinutes: 30, selfUID: nil, events: [old], participants: [])
+        XCTAssertEqual(outcome, ContactMaxAge.Outcome())
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+    }
+
+    func testAMissionWaypointMovedByATeammateMoves() async throws {
+        let (store, server, _, _, _) = try subscriptionRig()
+        try await store.subscribe(serverId: server.id, name: "op one")
+        let moved = cot.replacingOccurrences(of: #"lat="47.2""#, with: #"lat="48.5""#)
+        let waypoint = try XCTUnwrap(MissionCoT.events(from: moved).events.last)
+        CoTEventHandler.shared.configure(takService: .shared, chatManager: .shared)
+        CoTEventHandler.shared.handle(event: .waypoint(waypoint))
+        try await waitUntil("the waypoint stayed where it was") { self.event("m-219-b")?.point.lat == 48.5 }
+        _ = await store.unsubscribe(serverId: server.id, name: "op one", keepItems: false)
+        XCTAssertEqual(missionUIDs, [])
+    }
+
+    func testAColorAsTextKeepsTheMission() throws {
+        let mission = try decodeMission(#"{"name":"c","uids":[{"data":"u1","details":{"type":"a-f-G","color":"-65536"}},{"data":"u2","details":{"color":-1}},{"nodata":1}]}"#)
+        XCTAssertEqual(mission.uids?.map(\.data), ["u1", "u2"])
+        XCTAssertEqual(mission.uids?.map(\.details?.color), [-65536, -1])
+    }
+
+    func testAnApostropheInATextSectionDoesNotDamageTheRest() {
+        for text in ["<![CDATA[don't]]>", "<!-- don't -->"] {
+            let xml = #"<a x='1'>"# + text + #"<b callsign="A"/></a>"#
+            XCTAssertEqual(CoTMessageParser.doubleQuotingAttributes(in: xml), xml.replacingOccurrences(of: "'1'", with: "\"1\""))
+        }
     }
 
     // MARK: Replies saved from TAK Server 5.6

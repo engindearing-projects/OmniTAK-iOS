@@ -124,6 +124,8 @@ enum ContactMaxAge {
     /// Anything unclear is left alone, so the worst a wrong call does is keep today's
     /// behaviour.
     static func appliesTo(_ event: CoTEvent, selfUID: String?) -> Bool {
+        // #219: an item of a subscribed mission stays until unsubscribed.
+        guard event.missions.isEmpty else { return false }
         guard event.type.lowercased().hasPrefix("a-f-") else { return false }
         guard let how = event.how, how.lowercased().hasPrefix("m-") else { return false }
         guard isOperatorUID(event.uid, selfUID: selfUID) else { return false }

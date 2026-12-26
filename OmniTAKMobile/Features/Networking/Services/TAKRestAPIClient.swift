@@ -111,7 +111,7 @@ struct TAKMissionInfo: Codable, Identifiable {
         passwordProtected = try container.decodeIfPresent(Bool.self, forKey: .passwordProtected) ?? false
         groups = try container.decodeIfPresent([String].self, forKey: .groups)
         keywords = try container.decodeIfPresent([String].self, forKey: .keywords)
-        uids = try container.decodeIfPresent([TAKMissionUID].self, forKey: .uids)
+        uids = try container.decodeIfPresent([TAKLossy<TAKMissionUID>].self, forKey: .uids)?.compactMap(\.value)
         let entries = try container.decodeIfPresent([TAKLossy<TAKMissionContent>].self, forKey: .contents)
         contents = entries.map { $0.compactMap(\.value) }
         let missionName = name
@@ -152,6 +152,17 @@ struct TAKMissionUIDDetails: Codable {
     let iconsetPath: String?
     let color: Int?
     let location: TAKLocation?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type)
+        callsign = try container.decodeIfPresent(String.self, forKey: .callsign)
+        iconsetPath = try container.decodeIfPresent(String.self, forKey: .iconsetPath)
+        // TAK Server's API describes the color as a string.
+        color = (try? container.decodeIfPresent(Int.self, forKey: .color))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .color)).flatMap { Int($0) }
+        location = try container.decodeIfPresent(TAKLocation.self, forKey: .location)
+    }
 }
 
 struct TAKLocation: Codable {
@@ -698,7 +709,12 @@ class TAKRestAPIClient: ObservableObject {
     /// The missions that could be read, and why any others could not.
     func getMissionList() async throws -> TAKMissionList {
         // TAK Server leaves password-protected missions out unless asked.
-        let data = try await get(endpoint: "/Marti/api/missions?passwordProtected=true")
+        let data: Data
+        do {
+            data = try await get(endpoint: "/Marti/api/missions?passwordProtected=true")
+        } catch let error as TAKAPIError where error.isForbiddenAfterConnecting {
+            throw TAKAPIError.forbidden
+        }
         return try decodeMissionsResponse(data)
     }
 
@@ -807,8 +823,19 @@ class TAKRestAPIClient: ObservableObject {
         if let password { headers["MissionPassword"] = password }
         if let token { headers["MissionAuthorization"] = "Bearer \(token)" }
 
-        let data = try await get(endpoint: "/Marti/api/missions/\(Self.pathSegment(name))/cot", headers: headers)
-        return String(data: data, encoding: .utf8) ?? ""
+        let data: Data
+        do {
+            data = try await get(endpoint: "/Marti/api/missions/\(Self.pathSegment(name))/cot", headers: headers)
+        } catch let error as TAKAPIError where error.isForbiddenAfterConnecting {
+            throw TAKAPIError.missionRefused(passwordGiven: password != nil)
+        }
+        // A mission without items is an empty <events> element. Anything else (an
+        // empty body, a web page) must not pass for one, or it would clear the map.
+        guard let text = String(data: data, encoding: .utf8),
+              text.range(of: "<events?[\\s/>]", options: .regularExpression) != nil else {
+            throw TAKAPIError.decodingFailed("The server did not send the mission's items")
+        }
+        return text
     }
 
     /// A mission name as one path segment: a slash in it must not start another.
