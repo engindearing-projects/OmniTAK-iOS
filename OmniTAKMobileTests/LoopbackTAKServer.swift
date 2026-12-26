@@ -76,7 +76,9 @@ final class LoopbackTAKServer {
             self?.accept(connection)
         }
         listener.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success, let bound = listener.port?.rawValue else {
+        // A busy CI machine can take more than 5 seconds here. This returns as soon
+        // as the listener is ready, so a long limit costs nothing otherwise.
+        guard ready.wait(timeout: .now() + 60) == .success, let bound = listener.port?.rawValue else {
             listener.cancel()
             throw NSError(domain: "LoopbackTAKServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "listener did not start"])
         }
