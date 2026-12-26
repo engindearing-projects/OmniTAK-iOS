@@ -264,10 +264,10 @@ final class CesiumIonKeyTests: XCTestCase {
 
     func testASavedTokenIsTrimmedAndRememberedUntilRemoved() async throws {
         let store = MemoryStore()
-        let key = CesiumIonKey(store: store, isRefused: { _ in false })
+        let key = CesiumIonKey(store: store, ask: { _ in .accepted })
         XCTAssertFalse(key.isSet)
         try await key.save("  \(token)\n")
-        XCTAssertEqual(CesiumIonKey(store: store, isRefused: { _ in false }).value, token)
+        XCTAssertEqual(CesiumIonKey(store: store, ask: { _ in .accepted }).value, token)
         try key.remove()
         XCTAssertFalse(key.isSet)
         XCTAssertNil(store.stored)
@@ -275,12 +275,68 @@ final class CesiumIonKeyTests: XCTestCase {
 
     func testARefusedTokenIsNotStored() async {
         let store = MemoryStore()
-        let key = CesiumIonKey(store: store, isRefused: { _ in true })
+        let key = CesiumIonKey(store: store, ask: { _ in .refused })
         do { try await key.save(token); XCTFail("a refused token was saved") } catch {
             XCTAssertEqual(error as? CesiumIonKey.Problem, .refused)
         }
         XCTAssertNil(store.stored)
         XCTAssertFalse(key.isSet)
+    }
+
+    func testATokenSavedWithoutAnAnswerIsCheckedLater() async throws {
+        var answer = CesiumIonKey.Check.unknown
+        let key = CesiumIonKey(store: MemoryStore(), ask: { _ in answer })
+        try await key.save(token)
+        XCTAssertEqual(key.check, .unknown, "the operator is not told that it was not checked")
+        XCTAssertTrue(key.isUsable, "offline is no reason to refuse it")
+        await key.recheck()
+        XCTAssertEqual(key.check, .unknown)
+
+        answer = .refused
+        await key.recheck()
+        XCTAssertEqual(key.check, .refused)
+        XCTAssertTrue(key.isSet)
+        XCTAssertFalse(key.isUsable)
+
+        answer = .accepted
+        try await key.save(token + "2")
+        XCTAssertTrue(key.isUsable, "a new token replaces the refused one")
+    }
+
+    func testOnlyAClearAnswerCountsAsOne() {
+        XCTAssertEqual(CesiumIonKey.check(forStatus: 200), .accepted)
+        XCTAssertEqual(CesiumIonKey.check(forStatus: 401), .refused)
+        for status in [nil, 403, 404, 429, 500] { XCTAssertEqual(CesiumIonKey.check(forStatus: status), .unknown) }
+    }
+
+    func testCancellingStopsASaveThatIsBeingChecked() async {
+        let store = MemoryStore()
+        let asked = expectation(description: "asked")
+        let key = CesiumIonKey(store: store, ask: { _ in
+            asked.fulfill()
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            return .accepted
+        })
+        let save = Task { try await key.save(token) }
+        await fulfillment(of: [asked], timeout: 5)
+        save.cancel()
+        do { try await save.value; XCTFail("the cancelled save went through") } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertNil(store.stored)
+        XCTAssertFalse(key.isSet)
+    }
+
+    func testDropPinNeedsAMapOnTheScreen() {
+        let flat = CLLocationCoordinate2D(latitude: 1, longitude: 2)
+        let globe = SavedGlobePose(latitude: 47, longitude: -117, height: 3_000, heading: 0, pitch: -60)
+        func center(_ engine: MapEngine, usable: Bool, _ globe: SavedGlobePose?) -> CLLocationCoordinate2D? {
+            DropPinCenter.coordinate(engine: engine, globeIsUsable: usable, globe: globe, flat: flat)
+        }
+        XCTAssertNil(center(.cesium3D, usable: false, globe), "a marker was sent from the Add token screen")
+        XCTAssertNil(center(.cesium3D, usable: true, nil), "a marker was sent to the default position")
+        XCTAssertEqual(center(.cesium3D, usable: true, globe)?.latitude, 47)
+        XCTAssertEqual(center(.mapbox2D, usable: false, globe)?.latitude, 1)
     }
 
     /// The token is written into a script on the globe's page.

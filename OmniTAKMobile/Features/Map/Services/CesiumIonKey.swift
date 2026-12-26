@@ -65,19 +65,26 @@ final class CesiumIonKey: ObservableObject {
         }
     }
 
+    /// What Cesium said about the token.
+    enum Check { case accepted, refused, unknown }
+
     static let tokensPage = URL(string: "https://ion.cesium.com/tokens")!
 
     /// Empty when the operator has not added one.
     @Published private(set) var value: String
     var isSet: Bool { !value.isEmpty }
+    /// About the saved token. Unknown at launch, and when Cesium could not be asked.
+    @Published private(set) var check: Check = .unknown
+    /// The globe can be shown: there is a token, and Cesium has not refused it.
+    var isUsable: Bool { isSet && check != .refused }
 
     private let store: CesiumIonKeyStoring
-    private let isRefused: (String) async -> Bool
+    private let ask: (String) async -> Check
 
     init(store: CesiumIonKeyStoring = KeychainCesiumIonKeyStore(),
-         isRefused: @escaping (String) async -> Bool = CesiumIonKey.cesiumRefuses) {
+         ask: @escaping (String) async -> Check = CesiumIonKey.askCesium) {
         self.store = store
-        self.isRefused = isRefused
+        self.ask = ask
         value = store.read().flatMap(Self.normalized) ?? ""
     }
 
@@ -92,25 +99,46 @@ final class CesiumIonKey: ObservableObject {
     @MainActor
     func save(_ text: String) async throws {
         guard let key = Self.normalized(text) else { throw Problem.malformed }
-        if await isRefused(key) { throw Problem.refused }
+        let answer = await ask(key)
+        try Task.checkCancellation()
+        if answer == .refused { throw Problem.refused }
         guard store.write(key) else { throw Problem.notStored }
+        check = answer
         value = key
+    }
+
+    /// Asks about a token that was saved without an answer, or saved in an earlier run.
+    @MainActor
+    func recheck() async {
+        guard isSet, check == .unknown else { return }
+        let key = value
+        let answer = await ask(key)
+        if value == key, check == .unknown, answer != .unknown { check = answer }
     }
 
     @MainActor
     func remove() throws {
         guard store.write(nil) else { throw Problem.notStored }
         value = ""
+        check = .unknown
     }
 
-    /// True only when Cesium says the token is invalid. Offline, or on any
-    /// other answer, the token is kept: it may well be good.
-    static func cesiumRefuses(_ key: String) async -> Bool {
+    static func askCesium(_ key: String) async -> Check {
         var request = URLRequest(url: URL(string: "https://api.cesium.com/v1/assets/2/endpoint")!)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
-        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
-        return (response as? HTTPURLResponse)?.statusCode == 401
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return .unknown }
+        return check(forStatus: (response as? HTTPURLResponse)?.statusCode)
+    }
+
+    /// Refused only when Cesium says the token is invalid. On any other answer
+    /// the token is kept: it may well be good.
+    static func check(forStatus status: Int?) -> Check {
+        switch status {
+        case 200: return .accepted
+        case 401: return .refused
+        default: return .unknown
+        }
     }
 }
 
@@ -118,7 +146,11 @@ final class CesiumIonKey: ObservableObject {
 
 /// The token field with its buttons, used in Settings and on the 3D map.
 struct CesiumIonKeyForm: View {
+    /// Closing the form stops a save that is still being checked.
+    var stopsWhenClosed = false
+
     @ObservedObject private var key = CesiumIonKey.shared
+    @State private var saving: Task<Void, Never>?
     @State private var input = ""
     @State private var problem: String?
     @State private var isSaving = false
@@ -131,11 +163,7 @@ struct CesiumIonKeyForm: View {
             Link("Get a token at ion.cesium.com", destination: CesiumIonKey.tokensPage)
                 .font(.system(size: 13))
 
-            if key.isSet {
-                Label("Token saved on this device", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundColor(.green)
-            }
+            if key.isSet { status }
 
             SecureField(key.isSet ? "Paste a new token" : "Paste your token", text: $input)
                 .autocapitalization(.none)
@@ -157,19 +185,41 @@ struct CesiumIonKeyForm: View {
                 if key.isSet {
                     Button("Remove", role: .destructive, action: remove)
                         .buttonStyle(.borderless)
+                        .disabled(isSaving)
                 }
             }
             .font(.system(size: 13, weight: .semibold))
         }
+        .onDisappear { if stopsWhenClosed { saving?.cancel() } }
+    }
+
+    @ViewBuilder private var status: some View {
+        Group {
+            switch key.check {
+            case .accepted:
+                Label("Token saved on this device", systemImage: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+            case .unknown:
+                Label("Token saved, but not checked with Cesium yet. It is checked when the 3D map opens.",
+                      systemImage: "questionmark.circle")
+                    .foregroundColor(.orange)
+            case .refused:
+                Label("Cesium ion does not accept the saved token.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundColor(.red)
+            }
+        }
+        .font(.system(size: 13))
     }
 
     private func save() {
         isSaving = true
         problem = nil
-        Task {
+        saving = Task { @MainActor in
             do {
                 try await key.save(input)
                 input = ""
+            } catch is CancellationError {
+                // Closed by the operator: nothing was saved.
             } catch {
                 problem = error.localizedDescription
             }
@@ -190,6 +240,8 @@ struct CesiumIonKeyForm: View {
 /// Stands in for the globe until the operator has added a token. The form is
 /// in a sheet: the keyboard would push the map's toolbars over it here.
 struct CesiumIonKeyRequiredView: View {
+    /// There is a token, but Cesium does not accept it.
+    var isRefused = false
     let onUse2D: () -> Void
     @State private var showForm = false
 
@@ -199,7 +251,8 @@ struct CesiumIonKeyRequiredView: View {
             VStack(spacing: 14) {
                 Label("3D map", systemImage: "globe.americas.fill")
                     .font(.headline)
-                Text("The 3D globe needs your own Cesium ion access token.")
+                Text(isRefused ? "Cesium ion does not accept the saved token. Add a new one to use the 3D globe."
+                               : "The 3D globe needs your own Cesium ion access token.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -215,7 +268,7 @@ struct CesiumIonKeyRequiredView: View {
         .environment(\.colorScheme, .dark)
         .sheet(isPresented: $showForm) {
             NavigationView {
-                Form { CesiumIonKeyForm().padding(.vertical, 4) }
+                Form { CesiumIonKeyForm(stopsWhenClosed: true).padding(.vertical, 4) }
                     .navigationTitle("3D Map (Cesium)")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {

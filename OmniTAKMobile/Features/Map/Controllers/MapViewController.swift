@@ -193,6 +193,8 @@ struct ATAKMapView: View {
     // 2D view. Cleared after each switch (the CesiumMainMap view is recreated on
     // every engine toggle so passing it once per switch is sufficient).
     @State private var cesiumCameraSeed: MKCoordinateRegion? = nil
+    /// The token was replaced while the globe was in use: it opens again where it was.
+    @State private var cesiumKeepsCamera = false
 
     // New ATAK-style UI states
     @State private var isCursorModeActive = false
@@ -1241,11 +1243,13 @@ struct ATAKMapView: View {
             Group {
                 switch mapEngine {
                 case .cesium3D:
-                    if cesiumIonKey.isSet {
+                    if cesiumIonKey.isUsable {
                         // A new token needs the page loaded again.
-                        cesiumEngineView.id(cesiumIonKey.value)
+                        cesiumEngineView
+                            .task { await cesiumIonKey.recheck() }
+                            .id(cesiumIonKey.value)
                     } else {
-                        CesiumIonKeyRequiredView { mapEngineRaw = MapEngine.mapbox2D.rawValue }
+                        CesiumIonKeyRequiredView(isRefused: cesiumIonKey.isSet) { mapEngineRaw = MapEngine.mapbox2D.rawValue }
                     }
                 case .mapbox2D: mapboxEngineView
                 }
@@ -1312,6 +1316,7 @@ struct ATAKMapView: View {
         .onChange(of: mapEngineRaw) { newValue in
             // The scale bar must never show the engine we just left.
             mapMetersPerPoint = nil
+            cesiumKeepsCamera = false
             if drawingMoveSession.isActive { cancelDrawingMove() }
             // Issue #84 — same bail-out for vertex-edit mode on engine toggle.
             if drawingVertexEditSession.isActive { cancelVertexEdit() }
@@ -1430,6 +1435,7 @@ struct ATAKMapView: View {
                 // the operator switches engines. nil on cold start and after 3D→2D.
                 cameraSeed: cesiumCameraSeed,
                 cameraSeedBearing: mapBearing,
+                keepsCamera: cesiumKeepsCamera,
                 scaleAnchor: scaleAnchor,
                 geofences: geofenceManager.geofences
             )
@@ -1925,11 +1931,17 @@ struct ATAKMapView: View {
             // Customizable bar "Drop Pin" shortcut — drop a marker at the
             // current map center on whichever engine is active. Cesium uses
             // its persisted camera center; Mapbox uses the tracked region.
+            // With no map showing there is no center, so nothing is dropped.
             .onReceive(NotificationCenter.default.publisher(for: .barDropPin)) { _ in
-                let center: CLLocationCoordinate2D = mapEngine == .cesium3D
-                    ? CLLocationCoordinate2D(latitude: cesiumLastLat, longitude: cesiumLastLon)
-                    : mapRegion.center
+                guard let center = DropPinCenter.coordinate(engine: mapEngine, globeIsUsable: cesiumIonKey.isUsable,
+                                                            globe: SavedGlobePose.load(), flat: mapRegion.center) else {
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    return
+                }
                 dropMarkerAtLocation(coordinate: center, affiliation: .friendly)
+            }
+            .onChange(of: cesiumIonKey.value) { [hadToken = cesiumIonKey.isSet] _ in
+                if hadToken, mapEngine == .cesium3D { cesiumKeepsCamera = true }
             }
             // Frame an overlay's bounds. Overlays render on the 2D engine,
             // so switch to it first.
@@ -2222,8 +2234,6 @@ struct ATAKMapView: View {
     // and read here. The defaults here are the pose every launch of an earlier version started at (New
     // York, 50 km): they are never what a returning user's camera is restored from (see SavedGlobePose,
     // which reads the keys itself and treats that pose as no camera at all).
-    @AppStorage("cesium.lastLat")     private var cesiumLastLat: Double = 40.6413
-    @AppStorage("cesium.lastLon")     private var cesiumLastLon: Double = -73.7781
     @AppStorage("cesium.lastHeight")  private var cesiumLastHeight: Double = 50000
 
     private func handleCesiumMapEvent(_ event: CesiumMapEvent) {

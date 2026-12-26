@@ -91,6 +91,17 @@ enum GlobeStart {
     }
 }
 
+/// Where the bar's Drop Pin puts its marker, which goes to the team.
+enum DropPinCenter {
+    /// Nil when no map is showing, or the globe has no camera yet: the operator sees no place to mark.
+    static func coordinate(engine: MapEngine, globeIsUsable: Bool, globe: SavedGlobePose?,
+                           flat: CLLocationCoordinate2D) -> CLLocationCoordinate2D? {
+        guard engine == .cesium3D else { return flat }
+        guard globeIsUsable, let globe else { return nil }
+        return CLLocationCoordinate2D(latitude: globe.latitude, longitude: globe.longitude)
+    }
+}
+
 /// The globe camera kept from the last session (UserDefaults, written on every camera change).
 struct SavedGlobePose: Equatable {
     var latitude: Double

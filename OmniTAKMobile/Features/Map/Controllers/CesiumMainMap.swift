@@ -317,6 +317,8 @@ struct CesiumMainMap: UIViewRepresentable {
     /// Issue #62 — bearing to carry into the seeded globe heading so the
     /// operator's rotation (if any) is preserved on engine switch.
     var cameraSeedBearing: Double = 0
+    /// This view replaces a globe that was in use (a new token): it opens where that one was.
+    var keepsCamera = false
     /// Where the scale bar sits, in this web view's own coordinate space (points =
     /// CSS px): the middle of its maximum width, on its line's row. The page measures
     /// the ground scale there (`setScaleAnchor`). nil until the bar has been laid out;
@@ -726,7 +728,7 @@ struct CesiumMainMap: UIViewRepresentable {
                 // last was, not to a seed that is no longer true.
                 readyCount += 1
                 let launchPose = FirstFixState.shared.launchGlobePose
-                switch GlobeStart.plan(isReload: readyCount > 1, hasSeed: parent.cameraSeed != nil,
+                switch GlobeStart.plan(isReload: readyCount > 1 || parent.keepsCamera, hasSeed: parent.cameraSeed != nil,
                                        hasSavedPose: launchPose != nil) {
                 case .seed:
                     if let seed = parent.cameraSeed {
