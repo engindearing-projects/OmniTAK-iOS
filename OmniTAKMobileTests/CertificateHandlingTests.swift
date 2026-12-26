@@ -356,4 +356,122 @@ final class TruststoreImportTests: XCTestCase {
         _ = try await pipeline.importCertificate(CertificateFixtures.truststoreRC2P12, password: password, label: label)
         XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
     }
+
+    /// The replacement's certificate is already in the keychain under another server's label,
+    /// so nothing is stored under this one, and a search by label finds the old leftovers.
+    func testAReplacedTruststoreIsNotTrustedWhenItsReplacementIsStoredUnderAnotherName() async throws {
+        let pipeline = CertificateImportPipeline()
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreRC2P12, password: password, label: otherLabel)
+        let leftover: [String: Any] = [kSecClass as String: kSecClassCertificate,
+                                       kSecValueRef as String: CertificateFixtures.certificateChain[0],
+                                       kSecAttrLabel as String: "\(label)-1"]
+        XCTAssertEqual(SecItemAdd(leftover as CFDictionary, nil), errSecSuccess)
+
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreRC2P12, password: password, label: label)
+
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+    }
+}
+
+// MARK: - Truststores in data packages
+
+/// Many TAK servers name their truststore file the same. One server's package must not change
+/// what another server trusts, nor remove its client certificate.
+@MainActor
+final class PackagedTruststoreTests: XCTestCase {
+
+    private let file = "truststore-package-tests"
+
+    override func setUp() async throws { forget() }
+    override func tearDown() async throws {
+        for server in ServerManager.shared.servers where server.host.hasSuffix(".package-tests.invalid") {
+            ServerManager.shared.deleteServer(server)
+        }
+        forget()
+    }
+
+    private func forget() {
+        CertificateFixtures.removeFromKeychain()
+        EnrolledCAChain.remove(caName: file)
+    }
+
+    private func server(_ host: String, client: String? = nil, ca: String? = nil) -> TAKServer {
+        TAKServer(name: host, host: "\(host).package-tests.invalid", port: 8089, protocolType: "ssl", useTLS: true,
+                  enabled: false, certificateName: client, caCertificateName: ca)
+    }
+
+    private func resolve(saved: [TAKServer], packaged: [TAKServer]) -> String? {
+        PackagedTruststoreName.resolve(file, saved: saved, packaged: packaged, newSuffix: { "new" })
+    }
+
+    func testAFreeNameIsKept() {
+        XCTAssertEqual(resolve(saved: [server("a", ca: "other")], packaged: [server("b", ca: file)]), file)
+        XCTAssertEqual(resolve(saved: [], packaged: []), file)
+    }
+
+    func testAnotherServersNameIsNotReused() {
+        XCTAssertEqual(resolve(saved: [server("a", ca: file)], packaged: [server("b", ca: file)]), "\(file)~new")
+    }
+
+    func testANewPackageForTheSameServerReplacesItsTruststore() {
+        XCTAssertEqual(resolve(saved: [server("a", ca: file)], packaged: [server("a", ca: file)]), file)
+        XCTAssertEqual(resolve(saved: [server("a", ca: file), server("b", ca: "\(file)~old")],
+                               packaged: [server("b", ca: file)]), "\(file)~old")
+    }
+
+    func testATruststoreWithoutAServerCannotReplaceOne() {
+        XCTAssertNil(resolve(saved: [server("a", ca: file)], packaged: []))
+        XCTAssertNil(resolve(saved: [server("a", ca: file)], packaged: [server("b", ca: "other")]))
+    }
+
+    func testAClientCertificatesNameIsNeverTaken() {
+        XCTAssertNil(resolve(saved: [server("a", client: file)], packaged: []))
+        XCTAssertEqual(resolve(saved: [server("a", client: file)], packaged: [server("a", ca: file)]), "\(file)~new")
+    }
+
+    private func importPackage(_ entries: [(name: String, data: Data)]) async throws -> DataPackageImportManager {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
+        try TestZip.archive(entries).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let manager = DataPackageImportManager()
+        try await manager.importPackage(from: url) { _ in }
+        return manager
+    }
+
+    private func preferences(host: String, truststore: String) -> Data {
+        Data("""
+            <preferences><preference version="1" name="cot_streams">
+            <entry key="description0" class="class java.lang.String">\(host)</entry>
+            <entry key="connectString0" class="class java.lang.String">\(host).package-tests.invalid:8089:ssl</entry>
+            <entry key="caLocation" class="class java.lang.String">cert/\(truststore).p12</entry>
+            <entry key="caPassword" class="class java.lang.String">\(CertificateFixtures.password)</entry>
+            </preference></preferences>
+            """.utf8)
+    }
+
+    private func trusted(_ name: String?) -> [Data] {
+        (name.flatMap { DirectTCPSender.loadCACertificates(name: $0) } ?? []).map { SecCertificateCopyData($0) as Data }
+    }
+
+    func testImportingASecondServerLeavesTheFirstOnesTrustAlone() async throws {
+        let certificates = CertificateFixtures.certificateChain.map { SecCertificateCopyData($0) as Data }
+        let first = server("first", ca: file)
+        ServerManager.shared.addServer(first)
+        EnrolledCAChain.save([certificates[0]], caName: file)
+
+        // A new server, with a truststore file of the same name.
+        let entry = ("cert/\(file).p12", CertificateFixtures.truststoreP12)
+        _ = try await importPackage([("server.pref", preferences(host: "second", truststore: file)), entry])
+
+        XCTAssertEqual(trusted(file), [certificates[0]], "the first server's truststore was replaced")
+        let second = try XCTUnwrap(ServerManager.shared.servers.first { $0.host == "second.package-tests.invalid" })
+        XCTAssertNotEqual(second.caCertificateName, file)
+        XCTAssertEqual(trusted(second.caCertificateName), [certificates[1]])
+
+        // A file that the package's own server does not use.
+        let manager = try await importPackage([("server.pref", preferences(host: "third", truststore: "other")), entry])
+        XCTAssertEqual(trusted(file), [certificates[0]], "a truststore no server asked for replaced one")
+        XCTAssertEqual(manager.recentImports.first?.itemsImported, 1, "the server only")
+        XCTAssertTrue(manager.successMessage.contains(file), "the import does not say what it left out")
+    }
 }
