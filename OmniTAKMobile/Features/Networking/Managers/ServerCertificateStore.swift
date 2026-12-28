@@ -67,6 +67,37 @@ enum ServerCertificateRemoval {
     }
 }
 
+/// The name a data package's truststore is stored under. Packages name the file, and many TAK
+/// servers use the same one ("truststore-root"), so a package must not replace what another
+/// server trusts, or its client certificate.
+enum PackagedTruststoreName {
+    /// - Parameters:
+    ///   - name: the truststore's file name without the extension.
+    ///   - saved: the servers saved before this package.
+    ///   - packaged: the servers this package sets up.
+    /// - Returns: `name` when it is free, or used only by the servers the package is for; a
+    ///   name of its own when another server uses it; nil when no server in the package names
+    ///   this truststore, so storing it could only affect another server.
+    static func resolve(_ name: String, saved: [TAKServer], packaged: [TAKServer],
+                        newSuffix: () -> String = { String(UUID().uuidString.prefix(8)) }) -> String? {
+        let users = saved.filter { $0.certificateName == name || $0.caCertificateName == name }
+        let isTheirs = users.allSatisfy { user in
+            user.certificateName != name && packaged.contains { $0.matchesEndpoint(of: user) }
+        }
+        if isTheirs { return name }
+
+        let wanting = packaged.filter { $0.caCertificateName == name }
+        guard !wanting.isEmpty else { return nil }
+
+        // The same package again: the name its server was given the first time. "~" keeps it
+        // apart from the numbered names (see ServerCertificateRemoval.isLabel).
+        let earlier = saved.first { user in
+            user.caCertificateName?.hasPrefix(name + "~") == true && wanting.contains { $0.matchesEndpoint(of: user) }
+        }
+        return earlier?.caCertificateName ?? "\(name)~\(newSuffix())"
+    }
+}
+
 private extension Character {
     var isASCIIDigit: Bool { isASCII && isNumber }
 }

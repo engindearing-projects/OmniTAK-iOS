@@ -23,6 +23,14 @@ class DataPackageImportManager: ObservableObject {
     private var packageClientPassword: String?
     private var packageCAPassword: String?
 
+    /// The servers the package sets up. They are saved after its certificates, whose names can
+    /// change on import (see PackagedTruststoreName).
+    private var packageServers: [TAKServer] = []
+    /// The names this package's truststores are stored under, by file name.
+    private var truststoreNames: [String: String] = [:]
+    /// Truststores left out because their name belongs to another server.
+    private var refusedTruststores: [String] = []
+
     /// Published state for password prompt UI — set when a YAML config specifies `PROMPT` for a P12 password.
     @Published var pendingPasswordRequest: String? = nil
     private var passwordContinuation: CheckedContinuation<String?, Never>?
@@ -52,7 +60,11 @@ class DataPackageImportManager: ObservableObject {
         print("📦 DataPackageImportManager: Starting import from \(url.lastPathComponent)")
         packageClientPassword = nil
         packageCAPassword = nil
+        packageServers = []
+        truststoreNames = [:]
+        refusedTruststores = []
         defer {
+            packageServers = []
             packageClientPassword = nil
             packageCAPassword = nil
         }
@@ -126,6 +138,11 @@ class DataPackageImportManager: ObservableObject {
             }
         }
 
+        // Step 4: Save the servers, now that their certificates are stored
+        for server in packageServers {
+            serverManager.addServer(server)
+        }
+
         print("📊 Import complete: \(importedItems) items imported")
 
         // Record import
@@ -138,6 +155,10 @@ class DataPackageImportManager: ObservableObject {
 
         // Set success message
         successMessage = "Imported \(importedItems) item(s) from data package"
+        if !refusedTruststores.isEmpty {
+            successMessage += ". Not imported, because another server uses a certificate of that name: "
+                + refusedTruststores.joined(separator: ", ")
+        }
 
         await statusCallback(.success(successMessage))
     }
@@ -312,6 +333,8 @@ class DataPackageImportManager: ObservableObject {
                     try await importP12Certificate(data: data, password: password, name: filename)
                     print("✅ Imported P12 certificate: \(filename)")
                     return
+                } catch CertificateNameError.usedByAnotherServer {
+                    throw CertificateNameError.usedByAnotherServer
                 } catch {
                     continue
                 }
@@ -328,7 +351,10 @@ class DataPackageImportManager: ObservableObject {
     private func importP12Certificate(data: Data, password: String, name: String) async throws {
         // Remove file extension from certificate name for consistent keychain labeling
         // e.g., "omnitak_test.p12" -> "omnitak_test"
-        let certificateLabel = (name as NSString).deletingPathExtension
+        var certificateLabel = (name as NSString).deletingPathExtension
+        if await Self.isTruststore(data, password: password) {
+            certificateLabel = try truststoreName(for: certificateLabel)
+        }
 
         // Route through the single import pipeline (one SecPKCS12Import
         // owner, one set of keychain-write conventions — including the
@@ -349,8 +375,26 @@ class DataPackageImportManager: ObservableObject {
         certificateManager.loadCertificates()
     }
 
+    private nonisolated static func isTruststore(_ data: Data, password: String) async -> Bool {
+        guard let item = try? CertificateImportPipeline.parsePKCS12(data, password: password).first else { return false }
+        return item[kSecImportItemIdentity as String] == nil
+    }
+
+    /// The name to store a truststore under, given to the package's servers as well.
+    private func truststoreName(for name: String) throws -> String {
+        if let chosen = truststoreNames[name] { return chosen }
+        guard let chosen = PackagedTruststoreName.resolve(name, saved: serverManager.servers, packaged: packageServers) else {
+            if !refusedTruststores.contains(name) { refusedTruststores.append(name) }
+            throw CertificateNameError.usedByAnotherServer
+        }
+        truststoreNames[name] = chosen
+        for index in packageServers.indices where packageServers[index].caCertificateName == name {
+            packageServers[index].caCertificateName = chosen
+        }
+        return chosen
+    }
+
     private func importPEMCertificate(data: Data, name: String) async throws {
-        let certificateLabel = (name as NSString).deletingPathExtension
 
         guard let pemString = String(data: data, encoding: .utf8) else {
             throw ImportError.certificateImportFailed("Invalid PEM encoding")
@@ -372,6 +416,7 @@ class DataPackageImportManager: ObservableObject {
         guard let certificate = SecCertificateCreateWithData(nil, derData as CFData) else {
             throw ImportError.certificateImportFailed("Failed to create certificate from DER data")
         }
+        let certificateLabel = try truststoreName(for: (name as NSString).deletingPathExtension)
 
         // Store in keychain using the SecCertificate ref (not raw data)
         let addQuery: [String: Any] = [
@@ -387,6 +432,8 @@ class DataPackageImportManager: ObservableObject {
             kSecAttrLabel as String: certificateLabel
         ]
         SecItemDelete(deleteQuery as CFDictionary)
+        // Nor may the chain of an earlier truststore of this name stay trusted.
+        EnrolledCAChain.save([derData], caName: certificateLabel)
 
         let status = SecItemAdd(addQuery as CFDictionary, nil)
 
@@ -450,7 +497,7 @@ class DataPackageImportManager: ObservableObject {
         )
 
         // Add to server manager
-        serverManager.addServer(server)
+        packageServers.append(server)
         print("✅ Imported server configuration: \(server.name)")
     }
 
@@ -478,7 +525,7 @@ class DataPackageImportManager: ObservableObject {
                     isDefault: false
                 )
 
-                serverManager.addServer(server)
+                packageServers.append(server)
                 print("✅ Imported server from XML: \(server.name)")
             }
         }
@@ -563,7 +610,7 @@ class DataPackageImportManager: ObservableObject {
             caCertificateName: caCertificateName
         )
 
-        serverManager.addServer(server)
+        packageServers.append(server)
         print("✅ Imported server from YAML config: \(name) (\(host):\(port), TLS: \(useTLS))")
     }
 
@@ -638,7 +685,7 @@ class DataPackageImportManager: ObservableObject {
                     caCertificatePassword: caPassword
                 )
 
-                serverManager.addServer(server)
+                packageServers.append(server)
                 print("✅ Imported server from preferences: \(description) (\(host):\(port), TLS: \(useTLS))")
                 if let caCert = caCertificateName {
                     print("   📜 CA Certificate: \(caCert)")
@@ -701,6 +748,10 @@ private struct YAMLCertConfig {
 }
 
 // MARK: - Import Errors
+
+private enum CertificateNameError: Error {
+    case usedByAnotherServer
+}
 
 extension ImportError {
     static func certificateImportFailed(_ message: String) -> ImportError {

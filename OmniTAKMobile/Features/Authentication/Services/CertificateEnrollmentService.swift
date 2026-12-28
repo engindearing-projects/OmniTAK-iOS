@@ -364,7 +364,8 @@ class CertificateEnrollmentService: ObservableObject {
             useTLS: true,
             isDefault: false,
             certificateName: certificateAlias,
-            certificatePassword: password
+            certificatePassword: password,
+            caCertificateName: "\(certificateAlias)-ca"  // where importCertificates stored the truststore
         )
 
         // Add to ServerManager

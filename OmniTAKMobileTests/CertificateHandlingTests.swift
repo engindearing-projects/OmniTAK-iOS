@@ -269,3 +269,209 @@ class ConnectionProtocolTests: XCTestCase {
         XCTAssertNotEqual(ConnectionProtocol.udp, ConnectionProtocol.tls)
     }
 }
+
+// MARK: - Truststores
+
+/// A truststore is a .p12 with certificates and no private key. iOS accepts one and returns
+/// nothing from it, so the app reads the certificates itself.
+final class TruststoreImportTests: XCTestCase {
+
+    private let label = "truststore-import-tests"
+    private let otherLabel = "truststore-import-tests-other"
+    private let password = CertificateFixtures.password
+
+    override func setUp() { super.setUp(); forget() }
+    override func tearDown() { forget(); super.tearDown() }
+
+    private func forget() {
+        CertificateFixtures.removeFromKeychain()
+        for name in [label, otherLabel] { EnrolledCAChain.remove(caName: name) }
+    }
+
+    private func der(_ certificates: [SecCertificate]?) -> [Data] {
+        (certificates ?? []).map { SecCertificateCopyData($0) as Data }
+    }
+
+    private var user: Data { der(CertificateFixtures.certificateChain)[0] }
+    private var ca: Data { der(CertificateFixtures.certificateChain)[1] }
+
+    func testEveryEncryptionIsRead() {
+        for (name, file) in [("3DES", CertificateFixtures.truststoreP12), ("RC2-40", CertificateFixtures.truststoreRC2P12),
+                             ("keytool", CertificateFixtures.truststoreKeytoolP12)] {
+            XCTAssertEqual(der(PKCS12CertificateReader.certificates(in: file, password: password)), [ca], name)
+        }
+        XCTAssertEqual(der(PKCS12CertificateReader.certificates(in: CertificateFixtures.truststoreTwoCertificatesP12,
+                                                                password: password)), [ca, user], "AES-256")
+    }
+
+    func testAFileWithAPrivateKeyIsNotATruststore() {
+        XCTAssertNil(PKCS12CertificateReader.certificates(in: CertificateFixtures.userP12, password: password))
+    }
+
+    func testDamagedFilesAreRefused() {
+        let file = CertificateFixtures.truststoreRC2P12
+        for length in stride(from: 0, to: file.count - 60, by: 7) {
+            XCTAssertNil(PKCS12CertificateReader.certificates(in: file.prefix(length), password: password))
+        }
+        for index in 0..<80 {  // the headers, where a wrong length does the most harm
+            var damaged = file
+            damaged[index] ^= 0xff
+            _ = PKCS12CertificateReader.certificates(in: damaged, password: password)
+        }
+        XCTAssertNil(PKCS12CertificateReader.certificates(in: file, password: "wrong"))
+    }
+
+    func testTheWrongPasswordIsReported() {
+        XCTAssertThrowsError(try CertificateImportPipeline.parsePKCS12(CertificateFixtures.truststoreRC2P12, password: "wrong")) {
+            guard case CertificateImportError.invalidPassword = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testAnImportedTruststoreIsLoadedByName() async throws {
+        let result = try await CertificateImportPipeline().importCertificate(
+            CertificateFixtures.truststoreRC2P12, password: password, label: label)
+        XCTAssertNil(result.identity)
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+    }
+
+    func testEveryCertificateOfATruststoreIsLoaded() async throws {
+        _ = try await CertificateImportPipeline().importCertificate(
+            CertificateFixtures.truststoreTwoCertificatesP12, password: password, label: label)
+        XCTAssertEqual(Set(der(DirectTCPSender.loadCACertificates(name: label))), [ca, user])
+    }
+
+    /// The keychain holds a certificate once, under the first server's label.
+    func testTwoServersCanTrustTheSameCA() async throws {
+        for name in [label, otherLabel] {
+            _ = try await CertificateImportPipeline().importCertificate(
+                CertificateFixtures.truststoreRC2P12, password: password, label: name)
+        }
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: otherLabel)), [ca])
+    }
+
+    func testANewTruststoreReplacesTheOldOneOfThatName() async throws {
+        let pipeline = CertificateImportPipeline()
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreTwoCertificatesP12, password: password, label: label)
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreRC2P12, password: password, label: label)
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+    }
+
+    /// The replacement's certificate is already in the keychain under another server's label,
+    /// so nothing is stored under this one, and a search by label finds the old leftovers.
+    func testAReplacedTruststoreIsNotTrustedWhenItsReplacementIsStoredUnderAnotherName() async throws {
+        let pipeline = CertificateImportPipeline()
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreRC2P12, password: password, label: otherLabel)
+        let leftover: [String: Any] = [kSecClass as String: kSecClassCertificate,
+                                       kSecValueRef as String: CertificateFixtures.certificateChain[0],
+                                       kSecAttrLabel as String: "\(label)-1"]
+        XCTAssertEqual(SecItemAdd(leftover as CFDictionary, nil), errSecSuccess)
+
+        _ = try await pipeline.importCertificate(CertificateFixtures.truststoreRC2P12, password: password, label: label)
+
+        XCTAssertEqual(der(DirectTCPSender.loadCACertificates(name: label)), [ca])
+    }
+}
+
+// MARK: - Truststores in data packages
+
+/// Many TAK servers name their truststore file the same. One server's package must not change
+/// what another server trusts, nor remove its client certificate.
+@MainActor
+final class PackagedTruststoreTests: XCTestCase {
+
+    private let file = "truststore-package-tests"
+
+    override func setUp() async throws { forget() }
+    override func tearDown() async throws {
+        for server in ServerManager.shared.servers where server.host.hasSuffix(".package-tests.invalid") {
+            ServerManager.shared.deleteServer(server)
+        }
+        forget()
+    }
+
+    private func forget() {
+        CertificateFixtures.removeFromKeychain()
+        EnrolledCAChain.remove(caName: file)
+    }
+
+    private func server(_ host: String, client: String? = nil, ca: String? = nil) -> TAKServer {
+        TAKServer(name: host, host: "\(host).package-tests.invalid", port: 8089, protocolType: "ssl", useTLS: true,
+                  enabled: false, certificateName: client, caCertificateName: ca)
+    }
+
+    private func resolve(saved: [TAKServer], packaged: [TAKServer]) -> String? {
+        PackagedTruststoreName.resolve(file, saved: saved, packaged: packaged, newSuffix: { "new" })
+    }
+
+    func testAFreeNameIsKept() {
+        XCTAssertEqual(resolve(saved: [server("a", ca: "other")], packaged: [server("b", ca: file)]), file)
+        XCTAssertEqual(resolve(saved: [], packaged: []), file)
+    }
+
+    func testAnotherServersNameIsNotReused() {
+        XCTAssertEqual(resolve(saved: [server("a", ca: file)], packaged: [server("b", ca: file)]), "\(file)~new")
+    }
+
+    func testANewPackageForTheSameServerReplacesItsTruststore() {
+        XCTAssertEqual(resolve(saved: [server("a", ca: file)], packaged: [server("a", ca: file)]), file)
+        XCTAssertEqual(resolve(saved: [server("a", ca: file), server("b", ca: "\(file)~old")],
+                               packaged: [server("b", ca: file)]), "\(file)~old")
+    }
+
+    func testATruststoreWithoutAServerCannotReplaceOne() {
+        XCTAssertNil(resolve(saved: [server("a", ca: file)], packaged: []))
+        XCTAssertNil(resolve(saved: [server("a", ca: file)], packaged: [server("b", ca: "other")]))
+    }
+
+    func testAClientCertificatesNameIsNeverTaken() {
+        XCTAssertNil(resolve(saved: [server("a", client: file)], packaged: []))
+        XCTAssertEqual(resolve(saved: [server("a", client: file)], packaged: [server("a", ca: file)]), "\(file)~new")
+    }
+
+    private func importPackage(_ entries: [(name: String, data: Data)]) async throws -> DataPackageImportManager {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
+        try TestZip.archive(entries).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let manager = DataPackageImportManager()
+        try await manager.importPackage(from: url) { _ in }
+        return manager
+    }
+
+    private func preferences(host: String, truststore: String) -> Data {
+        Data("""
+            <preferences><preference version="1" name="cot_streams">
+            <entry key="description0" class="class java.lang.String">\(host)</entry>
+            <entry key="connectString0" class="class java.lang.String">\(host).package-tests.invalid:8089:ssl</entry>
+            <entry key="caLocation" class="class java.lang.String">cert/\(truststore).p12</entry>
+            <entry key="caPassword" class="class java.lang.String">\(CertificateFixtures.password)</entry>
+            </preference></preferences>
+            """.utf8)
+    }
+
+    private func trusted(_ name: String?) -> [Data] {
+        (name.flatMap { DirectTCPSender.loadCACertificates(name: $0) } ?? []).map { SecCertificateCopyData($0) as Data }
+    }
+
+    func testImportingASecondServerLeavesTheFirstOnesTrustAlone() async throws {
+        let certificates = CertificateFixtures.certificateChain.map { SecCertificateCopyData($0) as Data }
+        let first = server("first", ca: file)
+        ServerManager.shared.addServer(first)
+        EnrolledCAChain.save([certificates[0]], caName: file)
+
+        // A new server, with a truststore file of the same name.
+        let entry = ("cert/\(file).p12", CertificateFixtures.truststoreP12)
+        _ = try await importPackage([("server.pref", preferences(host: "second", truststore: file)), entry])
+
+        XCTAssertEqual(trusted(file), [certificates[0]], "the first server's truststore was replaced")
+        let second = try XCTUnwrap(ServerManager.shared.servers.first { $0.host == "second.package-tests.invalid" })
+        XCTAssertNotEqual(second.caCertificateName, file)
+        XCTAssertEqual(trusted(second.caCertificateName), [certificates[1]])
+
+        // A file that the package's own server does not use.
+        let manager = try await importPackage([("server.pref", preferences(host: "third", truststore: "other")), entry])
+        XCTAssertEqual(trusted(file), [certificates[0]], "a truststore no server asked for replaced one")
+        XCTAssertEqual(manager.recentImports.first?.itemsImported, 1, "the server only")
+        XCTAssertTrue(manager.successMessage.contains(file), "the import does not say what it left out")
+    }
+}

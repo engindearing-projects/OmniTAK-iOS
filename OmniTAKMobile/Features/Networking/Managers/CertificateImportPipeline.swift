@@ -69,6 +69,9 @@ class CertificateImportPipeline {
 
     /// The ONE SecPKCS12Import invocation in the codebase. Returns the
     /// decoded item dictionaries; maps status codes to typed errors.
+    ///
+    /// iOS returns no items for a file without a private key. If that file
+    /// is a truststore, the result is one item with its certificate chain.
     static func parsePKCS12(_ data: Data, password: String) throws -> [[String: Any]] {
         let options: [String: Any] = [
             kSecImportExportPassphrase as String: password
@@ -88,10 +91,13 @@ class CertificateImportPipeline {
             throw CertificateImportError.keychainError(status)
         }
 
-        guard let items = rawItems as? [[String: Any]], !items.isEmpty else {
+        if let items = rawItems as? [[String: Any]], !items.isEmpty {
+            return items
+        }
+        guard let certificates = PKCS12CertificateReader.certificates(in: data, password: password) else {
             throw CertificateImportError.noIdentityFound
         }
-        return items
+        return [[kSecImportItemCertChain as String: certificates]]
     }
 
     /// Parse-only helper: extract the SecIdentity from p12 data without
@@ -260,7 +266,16 @@ class CertificateImportPipeline {
     /// Store a certificate chain. The FIRST certificate goes under the
     /// bare `label` (exact-label lookups — e.g. the CA truststore loader
     /// — depend on this), subsequent certs under `label-N`.
+    ///
+    /// The chain is also recorded by name: the keychain keeps a certificate
+    /// once, so one that another server already stored stays under that
+    /// server's label.
     private func storeCertificateChain(_ certChain: [SecCertificate], label: String) {
+        // An older truststore of the same name must not stay trusted.
+        SecItemDelete([kSecClass as String: kSecClassCertificate,
+                       kSecAttrLabel as String: label] as CFDictionary)
+        EnrolledCAChain.save(certChain.map { SecCertificateCopyData($0) as Data }, caName: label)
+
         for (index, certificate) in certChain.enumerated() {
             let certLabel = index == 0 ? label : "\(label)-\(index)"
             let certQuery: [String: Any] = [
