@@ -262,6 +262,10 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
                 }
 
+                Section("3D Map (Cesium)") {
+                    CesiumIonKeyForm().padding(.vertical, 4)
+                }
+
                 // Map Overlay Settings
                 Section(loc.t("settings.section.mapOverlays")) {
                     // MGRS Grid Settings. The grid renders on the 2D engine

@@ -6,7 +6,7 @@
 //
 // You do NOT need this file just to build — a fresh checkout compiles with the
 // empty defaults (the Mapbox basemap simply won't render tiles without a token).
-// You DO need it to archive: an archive stops with an error when either map
+// You DO need it to archive: an archive stops with an error when the map
 // token is empty, because that build would ship with a blank map. Each git
 // worktree needs its own copy, since the file is gitignored.
 //
@@ -15,11 +15,6 @@
 // Mapbox public access token (pk.*). Bundle-id restricted in Mapbox console.
 // Get yours at https://account.mapbox.com/access-tokens/
 MBX_ACCESS_TOKEN = pk.REPLACE_ME
-
-// Cesium Ion access token for the 3D globe's world terrain / Ion assets.
-// Get yours at https://ion.cesium.com/tokens — scope it to the minimum
-// assets needed. Without it the 3D globe still renders (no Ion terrain).
-CESIUM_ION_TOKEN = REPLACE_ME
 
 // Optional: default password used when extracting .p12 from imported TAK
 // data packages. Most public TAK servers use the well-known default "atakatak".

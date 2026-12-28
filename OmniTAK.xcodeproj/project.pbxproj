@@ -444,6 +444,7 @@
 		D1864940136BE6CC3360C386 /* VideoStreamService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8774BEAA28E7885F7C95134 /* VideoStreamService.swift */; };
 		D1E674552E2BFBA766EFA496 /* PPLISchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 634644F50DF0B69A944A6048 /* PPLISchedulerTests.swift */; };
 		D2157FA237076EE2F1803759 /* ContactListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A661FC43B811FD670B9C31AB /* ContactListView.swift */; };
+		A21900000000000000000011 /* CesiumIonKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21900000000000000000012 /* CesiumIonKey.swift */; };
 		D242ADA51531BB1EBAD15446 /* CesiumMainMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E9477DBC58533026A122EF /* CesiumMainMap.swift */; };
 		D366E0C85BE74FCEA8E8C5A3 /* IconsetPackParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECFF97D1F93D4F76B58669BC /* IconsetPackParserTests.swift */; };
 		D4E5F60718293A4B5C6D7E8F /* InfoRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E80 /* InfoRow.swift */; };
@@ -933,6 +934,7 @@
 		C132B1527EDDA1CD436D2320 /* ElevationProfileModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ElevationProfileModels.swift; path = OmniTAKMobile/Features/Measurement/Models/ElevationProfileModels.swift; sourceTree = "<group>"; };
 		C2082BFE46C847409A4690BC /* MissionCreationSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MissionCreationSheet.swift; path = OmniTAKMobile/Features/DataPackages/Views/MissionCreationSheet.swift; sourceTree = "<group>"; };
 		C2DAE3A8F3F0D5B7D8036B3E /* SFAPACF----.svg */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "SFAPACF----.svg"; sourceTree = "<group>"; };
+		A21900000000000000000012 /* CesiumIonKey.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CesiumIonKey.swift; path = OmniTAKMobile/Features/Map/Services/CesiumIonKey.swift; sourceTree = "<group>"; };
 		C2E9477DBC58533026A122EF /* CesiumMainMap.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CesiumMainMap.swift; path = OmniTAKMobile/Features/Map/Controllers/CesiumMainMap.swift; sourceTree = "<group>"; };
 		C354E89D594F3D222E851AAC /* MAVLinkCodec.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MAVLinkCodec.swift; path = OmniTAKMobile/Features/UAS/Services/MAVLinkCodec.swift; sourceTree = "<group>"; };
 		C3D4E5F60718293A4B5C6D7F /* TAKTLSSessionDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TAKTLSSessionDelegate.swift; path = OmniTAKMobile/Features/Networking/Services/TAKTLSSessionDelegate.swift; sourceTree = "<group>"; };
@@ -1816,6 +1818,7 @@
 				4DDD8DDEB436C02547BD18EF /* TacticalMapView.swift */,
 				F27DAD8386D9D7209EE02AA9 /* MapDrawingAnnotations.swift */,
 				C2E9477DBC58533026A122EF /* CesiumMainMap.swift */,
+				A21900000000000000000012 /* CesiumIonKey.swift */,
 				0AB08CBDD7F4FBC1BC0E0870 /* ContactMarkerRendering.swift */,
 				300D3B5C0078C6379EF1BA78 /* LabelSize.swift */,
 				F133FE814E542882843B6A67 /* StatusStripStyle.swift */,
@@ -3156,7 +3159,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 1;
 			shellPath = /bin/sh;
-			shellScript = "# Archives only (\"For install builds only\" is on). The Mapbox and Cesium Ion\n# tokens come from the gitignored Config.xcconfig (see Config.base.xcconfig), so\n# a checkout without that file still archives, and the app ships with a blank\n# map and globe (#199). Set ALLOW_EMPTY_MAP_TOKENS=YES to archive without them.\nif [ \"${ALLOW_EMPTY_MAP_TOKENS:-NO}\" = \"YES\" ]; then\n  exit 0\nfi\nmissing=\"\"\n[ -n \"${MBX_ACCESS_TOKEN}\" ] || missing=\"${missing} MBX_ACCESS_TOKEN\"\n[ -n \"${CESIUM_ION_TOKEN}\" ] || missing=\"${missing} CESIUM_ION_TOKEN\"\nif [ -n \"${missing}\" ]; then\n  echo \"error: Empty map token(s):${missing}. The app would ship with a blank map. Copy Config.xcconfig.example to Config.xcconfig in this checkout and fill it in, or set ALLOW_EMPTY_MAP_TOKENS=YES to archive without them.\"\n  exit 1\nfi\n";
+			shellScript = "# Archives only (\"For install builds only\" is on). The Mapbox token\n# comes from the gitignored Config.xcconfig (see Config.base.xcconfig), so a\n# checkout without that file still archives, and the app ships with a blank\n# map (#199). The 3D globe uses a token each operator adds in the app. Set ALLOW_EMPTY_MAP_TOKENS=YES to archive without them.\nif [ \"${ALLOW_EMPTY_MAP_TOKENS:-NO}\" = \"YES\" ]; then\n  exit 0\nfi\nmissing=\"\"\n[ -n \"${MBX_ACCESS_TOKEN}\" ] || missing=\"${missing} MBX_ACCESS_TOKEN\"\nif [ -n \"${missing}\" ]; then\n  echo \"error: Empty map token(s):${missing}. The app would ship with a blank map. Copy Config.xcconfig.example to Config.xcconfig in this checkout and fill it in, or set ALLOW_EMPTY_MAP_TOKENS=YES to archive without them.\"\n  exit 1\nfi\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */
@@ -3527,6 +3530,7 @@
 				F16F23716C9A564FD3B17635 /* TacticalMapView.swift in Sources */,
 				DFE26C2C7FD86309FED7802E /* MapDrawingAnnotations.swift in Sources */,
 				D242ADA51531BB1EBAD15446 /* CesiumMainMap.swift in Sources */,
+				A21900000000000000000011 /* CesiumIonKey.swift in Sources */,
 				66EDD846BBB4E19FA31C4F4C /* OmniTAKPlugin.swift in Sources */,
 				7E5C86C855523AF841D45383 /* PluginHost.swift in Sources */,
 				DFE366B176992E3CE85E10BF /* PluginRegistry.swift in Sources */,
