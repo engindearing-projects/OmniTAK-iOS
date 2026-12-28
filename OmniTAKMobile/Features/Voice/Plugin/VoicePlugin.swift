@@ -207,7 +207,7 @@ struct VoicePluginSettingsView: View {
                 Picker("Receive boost", selection: $rxBoost) {
                     ForEach([0.0, 3, 6, 9, 12], id: \.self) { Text($0 == 0 ? "Off" : "+\(Int($0)) dB").tag($0) }
                 }
-                MicModeRow()
+                MicModeRow(openPicker: controller.showMicModePicker)
             } header: {
                 Text("Audio levels")
             } footer: {
@@ -314,6 +314,7 @@ struct VoiceChannelRow: Equatable {
 /// recommended. Applies to the iPhone's own mic only (iOS voice processing is
 /// off on Bluetooth speaker-mics).
 struct MicModeRow: View {
+    let openPicker: () -> Void
     // preferredMicrophoneMode is the user's choice; activeMicrophoneMode only
     // reflects it while the mic is running.
     @State private var mode = AVCaptureDevice.preferredMicrophoneMode
@@ -330,7 +331,7 @@ struct MicModeRow: View {
                     .font(.footnote).foregroundColor(.orange)
             }
             Button(mode == .voiceIsolation ? "Change mic mode…" : "Set mic mode to Voice Isolation…") {
-                AVCaptureDevice.showSystemUserInterface(.microphoneModes)
+                openPicker()
             }
         }
         .onAppear { mode = AVCaptureDevice.preferredMicrophoneMode }

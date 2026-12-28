@@ -776,3 +776,71 @@ private final class FakeVoiceBridge: VoiceHostBridge {
     var presence: [String?] = []
     func setSelfPresenceDetail(_ xml: String?) { presence.append(xml) }
 }
+
+// MARK: - Mic mode picker
+
+final class MicModePickerTests: XCTestCase {
+
+    private final class FakeAudio: MicModeAudio {
+        var log: [String] = []
+        var failure: Error?
+        func start() throws { log.append("start"); if let f = failure { throw f } }
+        func stop(releaseSession: Bool) { log.append(releaseSession ? "stop+release" : "stop") }
+    }
+
+    private func wait(_ seconds: TimeInterval) {
+        let e = expectation(description: "wait")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { e.fulfill() }
+        wait(for: [e], timeout: seconds + 2)
+    }
+
+    private func picker(_ audio: FakeAudio, timeout: TimeInterval = 60) -> MicModePicker {
+        MicModePicker(audio: audio, present: { audio.log.append("present") }, settle: 0.05, timeout: timeout)
+    }
+
+    func testMicRunsBeforeThePanelAndStopsWhenTheAppIsActiveAgain() {
+        let audio = FakeAudio()
+        let p = picker(audio)
+        p.open(audioInUse: false) { XCTFail("\($0)") }
+        wait(0.2)
+        XCTAssertEqual(audio.log, ["start", "present"])
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        wait(0.1)
+        XCTAssertEqual(audio.log, ["start", "present", "stop+release"])
+        XCTAssertFalse(p.isOpen)
+    }
+
+    func testAudioAlreadyInUseOnlyShowsThePanel() {
+        let audio = FakeAudio()
+        picker(audio).open(audioInUse: true) { XCTFail("\($0)") }
+        XCTAssertEqual(audio.log, ["present"])
+    }
+
+    func testClosingBeforeThePanelShowsCancelsIt() {
+        let audio = FakeAudio()
+        let p = picker(audio)
+        p.open(audioInUse: false) { XCTFail("\($0)") }
+        p.close(releaseSession: false)
+        wait(0.2)
+        XCTAssertEqual(audio.log, ["start", "stop"])
+    }
+
+    func testStartFailureIsReportedAndCleanedUp() {
+        let audio = FakeAudio()
+        audio.failure = NSError(domain: "test", code: 1)
+        var failures = 0
+        picker(audio).open(audioInUse: false) { _ in failures += 1 }
+        wait(0.2)
+        XCTAssertEqual(failures, 1)
+        XCTAssertEqual(audio.log, ["start", "stop+release"])
+    }
+
+    func testMicIsTurnedOffAfterTheTimeout() {
+        let audio = FakeAudio()
+        let p = picker(audio, timeout: 0.1)
+        p.open(audioInUse: false) { XCTFail("\($0)") }
+        wait(0.3)
+        XCTAssertEqual(audio.log, ["start", "present", "stop+release"])
+        XCTAssertFalse(p.isOpen)
+    }
+}

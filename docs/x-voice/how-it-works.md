@@ -93,6 +93,12 @@ open the picker with `AVCaptureDevice.showSystemUserInterface(.microphoneModes)`
 X Voice recommends Voice Isolation and logs the active mode with each
 built-in-mic transmission.
 
+The picker needs the app's mic to be running: with it off, iOS 27 showed an
+empty gray panel. Between transmissions X Voice has no mic open, so
+`MicModePicker` runs one with voice processing while the panel is up, keeps
+nothing it hears, and closes it when the app is active again, when PTT or
+received audio needs the session, or after 60 s.
+
 Standard voice processing can't remove iOS's push-to-talk start cue: the
 start sound isn't something the app played, so it isn't in the echo
 canceller's reference, and the vibration reaches the mic through the phone's

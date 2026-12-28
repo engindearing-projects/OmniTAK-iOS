@@ -25,6 +25,7 @@
 //
 
 import AVFoundation
+import UIKit
 import AudioToolbox
 
 final class VoiceAudioEngine {
@@ -426,12 +427,14 @@ final class VoiceAudioEngine {
         }
     }
 
+    static let activeCategoryOptions: AVAudioSession.CategoryOptions = [.allowBluetooth, .defaultToSpeaker]
+
     private func configureSession(_ p: Profile) throws {
         let session = AVAudioSession.sharedInstance()
         switch p {
         case .active:
             try session.setCategory(.playAndRecord, mode: .voiceChat,
-                                    options: [.allowBluetooth, .defaultToSpeaker])
+                                    options: Self.activeCategoryOptions)
             do { try session.setPreferredIOBufferDuration(0.02) } catch {
                 print("[VoiceAudio] preferred IO buffer not applied: \(error.localizedDescription)")
             }
@@ -1149,5 +1152,129 @@ final class VoiceAudioEngine {
         }
         t.resume()
         sweepTimer = t
+    }
+}
+
+// MARK: - Mic mode picker
+
+/// The iPhone's mic, run only so the system mic mode panel has an app using it.
+protocol MicModeAudio: AnyObject {
+    func start() throws
+    /// `releaseSession` false: the PushToTalk system has the session now.
+    func stop(releaseSession: Bool)
+}
+
+/// Opens iOS's mic mode panel. X Voice leaves the mic off between
+/// transmissions, and the panel then came up as an empty gray screen (seen on
+/// iOS 27). So the mic is run, with voice processing, while the panel is up.
+/// Nothing it hears is kept or sent. Anything else that needs audio calls
+/// `close` first. Main thread only.
+final class MicModePicker {
+    private let audio: MicModeAudio
+    private let present: () -> Void
+    private let settle: TimeInterval
+    private let timeout: TimeInterval
+    /// Starting can take over a second with voice processing: not on main.
+    private let queue = DispatchQueue(label: "voice.micModePicker")
+    private var generation = 0
+    private var observers: [NSObjectProtocol] = []
+    private(set) var isOpen = false
+
+    init(audio: MicModeAudio = MicModePreviewAudio(),
+         present: @escaping () -> Void = { AVCaptureDevice.showSystemUserInterface(.microphoneModes) },
+         settle: TimeInterval = 0.3, timeout: TimeInterval = 60) {
+        self.audio = audio
+        self.present = present
+        self.settle = settle
+        self.timeout = timeout
+    }
+
+    /// With `audioInUse`, PTT audio already runs the mic: only show the panel.
+    /// `failed` runs if the mic couldn't be started (the panel isn't shown).
+    func open(audioInUse: Bool, failed: @escaping (Error) -> Void) {
+        if audioInUse { present(); return }
+        guard !isOpen else { return }
+        isOpen = true
+        generation += 1
+        let id = generation
+        observe()
+        queue.async {
+            do { try self.audio.start() } catch {
+                DispatchQueue.main.async {
+                    guard self.generation == id, self.isOpen else { return }
+                    self.close()
+                    failed(error)
+                }
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + self.settle) {
+                guard self.generation == id, self.isOpen else { return }
+                self.present()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let self = self, self.generation == id else { return }
+            self.close()
+        }
+    }
+
+    /// Turn the mic off again. Returns once it is off.
+    func close(releaseSession: Bool = true) {
+        guard isOpen else { return }
+        isOpen = false
+        generation += 1
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers.removeAll()
+        queue.sync { audio.stop(releaseSession: releaseSession) }
+    }
+
+    /// The panel makes the app inactive; it is active again once dismissed.
+    private func observe() {
+        for name in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.close()
+            })
+        }
+    }
+}
+
+final class MicModePreviewAudio: MicModeAudio {
+    private var engine: AVAudioEngine?
+
+    func start() throws {
+        let session = AVAudioSession.sharedInstance()
+        // No Bluetooth: mic modes belong to the iPhone's own mic.
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
+        try session.setActive(true)
+        // Touching the input node with no input raises an Objective-C exception.
+        guard !session.currentRoute.inputs.isEmpty else {
+            throw NSError(domain: "VoiceAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "no input on the audio route"])
+        }
+        let e = AVAudioEngine()
+        let input = e.inputNode
+        try input.setVoiceProcessingEnabled(true)
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(domain: "VoiceAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "no microphone input"])
+        }
+        _ = e.mainMixerNode
+        input.installTap(onBus: 0, bufferSize: 960, format: format) { _, _ in }
+        engine = e
+        e.prepare()
+        try e.start()
+        print("[VoiceAudio] mic on for the mic mode panel")
+    }
+
+    func stop(releaseSession: Bool) {
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        engine = nil
+        let session = AVAudioSession.sharedInstance()
+        do {
+            if releaseSession { try session.setActive(false, options: .notifyOthersOnDeactivation) }
+            try session.setCategory(.playAndRecord, mode: .voiceChat,
+                                    options: VoiceAudioEngine.activeCategoryOptions)
+        } catch { print("[VoiceAudio] mic mode panel cleanup: \(error.localizedDescription)") }
+        print("[VoiceAudio] mic off after the mic mode panel")
     }
 }
