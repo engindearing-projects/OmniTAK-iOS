@@ -110,6 +110,8 @@ class CoTEventHandler: ObservableObject {
             // (other operators' own position reports) are left to it, so a max
             // age of 1 h or 2 h is not cut short by this hour. With Never this is
             // unchanged. The rule is in ContactMaxAge.hourlySweepRemoves.
+            // #219: a subscribed mission's items are not live reports.
+            if !event.missions.isEmpty { return false }
             return ContactMaxAge.hourlySweepRemoves(
                 event, cutoff: cutoffDate, maxAgeMinutes: maxAgeMinutes, selfUID: selfUID
             )
@@ -210,7 +212,10 @@ class CoTEventHandler: ObservableObject {
         if let service = takService {
             if let existingIndex = service.cotEvents.firstIndex(where: { $0.uid == event.uid }) {
                 // Update existing event with new position/data
-                service.cotEvents[existingIndex] = event
+                // #219: a live report of a mission item stays part of the mission.
+                var updated = event
+                updated.missions = service.cotEvents[existingIndex].missions
+                service.cotEvents[existingIndex] = updated
                 #if DEBUG
                 print("   🔄 Updated existing event for UID: \(event.uid)")
                 #endif
@@ -413,6 +418,17 @@ class CoTEventHandler: ObservableObject {
             altitude: event.point.hae,
             remarks: event.detail.remarks
         )
+
+        // #219: a mission's waypoint is drawn from cotEvents, so move it there too.
+        if let service = takService,
+           let index = service.cotEvents.firstIndex(where: { $0.uid == event.uid && !$0.missions.isEmpty }) {
+            var updated = event
+            updated.receivedAt = Date()
+            updated.source = service.cotEvents[index].source
+            updated.missions = service.cotEvents[index].missions
+            updated.isOnlyFromMission = service.cotEvents[index].isOnlyFromMission
+            service.cotEvents[index] = updated
+        }
 
         // Publish to Combine subscribers
         waypointPublisher.send(event)

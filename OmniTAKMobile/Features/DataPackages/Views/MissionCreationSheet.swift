@@ -124,6 +124,9 @@ struct MissionCreationSheet: View {
                     description: desc.isEmpty ? nil : desc,
                     creatorUid: creatorUid
                 )
+                // #219: the creator follows the new mission. The mission exists
+                // even if this fails, and can be subscribed from the list.
+                try? await MissionSubscriptionStore.shared.subscribe(serverId: serverId, name: missionName)
                 NotificationCenter.default.post(name: .missionCreated, object: nil)
                 isSubmitting = false
                 dismiss()

@@ -1,0 +1,1 @@
+{"version":"3","type":"com.bbn.marti.sync.model.MissionSubscription","data":{"token":"REDACTED","clientUid":"fixture-device","username":"omnitak-test","createTime":"2026-12-24T20:07:37.329Z","role":{"permissions":["MISSION_WRITE","MISSION_READ"],"type":"MISSION_SUBSCRIBER"}},"nodeId":"7509b94c9fea4ebd9c848eb2be6b62e4"}

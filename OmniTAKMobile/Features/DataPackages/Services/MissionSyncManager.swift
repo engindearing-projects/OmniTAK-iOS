@@ -2,7 +2,7 @@
 //  MissionSyncManager.swift
 //  OmniTAKMobile
 //
-//  Multi-server mission / data-package sync, driven entirely by the real
+//  Multi-server Mission Sync (ATAK: Data Sync), driven entirely by the real
 //  TAK Marti REST API (TAKRestAPIClient) — no simulated handshakes.
 //
 //  Design (replaces the single-server, stubbed MissionPackageSyncService):
@@ -47,7 +47,9 @@ struct ServerSyncSession: Identifiable {
     let host: String
     var status: MissionServerStatus
     var missions: [TAKMissionInfo]
-    var dataPackages: [TAKDataPackageInfo]
+    /// Why the mission list is empty or incomplete on a server that is
+    /// otherwise online (#219).
+    var missionsNotice: String?
     var lastChecked: Date?
     /// How the Marti API was reached when it was not the client certificate
     /// (for example "username and password (8446)", #169).
@@ -55,7 +57,6 @@ struct ServerSyncSession: Identifiable {
 
     var id: UUID { serverId }
     var isOnline: Bool { status.isOnline }
-    var itemCount: Int { missions.count + dataPackages.count }
 }
 
 // MARK: - Aggregated rows (across all servers)
@@ -65,13 +66,6 @@ struct AggregatedMission: Identifiable {
     let serverName: String
     let mission: TAKMissionInfo
     var id: String { "\(serverId.uuidString):\(mission.name)" }
-}
-
-struct AggregatedPackage: Identifiable {
-    let serverId: UUID
-    let serverName: String
-    let package: TAKDataPackageInfo
-    var id: String { "\(serverId.uuidString):\(package.hash)" }
 }
 
 // MARK: - Manager
@@ -100,12 +94,6 @@ final class MissionSyncManager: ObservableObject {
         }
     }
 
-    var allDataPackages: [AggregatedPackage] {
-        sessions.flatMap { s in
-            s.dataPackages.map { AggregatedPackage(serverId: s.serverId, serverName: s.serverName, package: $0) }
-        }
-    }
-
     /// Enabled TLS servers that can authenticate to the Marti API: with a
     /// client certificate, or with a stored username and password, which
     /// reach the API through the enrollment port (#169). Public so the
@@ -129,14 +117,14 @@ final class MissionSyncManager: ObservableObject {
         }
 
         isRefreshing = true
-        // Seed/refresh the session list, keeping prior missions/packages visible.
+        // Seed/refresh the session list, keeping prior missions visible.
         sessions = servers.map { sv in
             if var existing = sessions.first(where: { $0.serverId == sv.id }) {
                 existing.status = .checking
                 return existing
             }
             return ServerSyncSession(serverId: sv.id, serverName: sv.name, host: sv.host,
-                                     status: .checking, missions: [], dataPackages: [], lastChecked: nil)
+                                     status: .checking, missions: [], lastChecked: nil)
         }
 
         let results = await withTaskGroup(of: ServerSyncSession.self) { group -> [ServerSyncSession] in
@@ -172,15 +160,13 @@ final class MissionSyncManager: ObservableObject {
 
     /// Probe + fetch one server. Connection status is derived from a live
     /// reachability check, not persisted — so it always reflects reality.
-    /// Missions and data packages are fetched independently and tolerated
-    /// per-endpoint: taky, for example, has no `/Marti/api/missions` route,
-    /// so missions come back empty while its data packages still load.
-    private static func sync(server: TAKServer) async -> ServerSyncSession {
+    /// A server without the Mission API (taky) stays online and says so.
+    static func sync(server: TAKServer) async -> ServerSyncSession {
         let client = TAKRestAPIClient()
 
         var session = ServerSyncSession(
             serverId: server.id, serverName: server.name, host: server.host,
-            status: .checking, missions: [], dataPackages: [], lastChecked: Date()
+            status: .checking, missions: [], lastChecked: Date()
         )
 
         do {
@@ -200,18 +186,38 @@ final class MissionSyncManager: ObservableObject {
             return session
         }
 
-        // Independent fetches — a missing endpoint on one dialect must not
-        // wipe out what the other returns.
-        session.missions = (try? await client.getMissions()) ?? []
-        session.dataPackages = (try? await client.getDataPackages()) ?? []
+        do {
+            let list = try await client.getMissionList()
+            session.missions = list.missions
+            session.missionsNotice = notice(for: list)
+        } catch TAKAPIError.notFound {
+            session.missionsNotice = "This server does not offer the Mission API."
+            log.notice("mission sync: \(server.name, privacy: .public) has no Mission API")
+        } catch {
+            let (reason, detail) = describe(error)
+            session.missionsNotice = "Missions could not be loaded: \(reason)"
+            log.error("mission sync: \(server.name, privacy: .public) missions failed — \(detail ?? reason, privacy: .public)")
+        }
         session.lastChecked = Date()
-        log.info("mission sync: \(server.name, privacy: .public) online — \(session.missions.count) missions, \(session.dataPackages.count) packages")
+        log.info("mission sync: \(server.name, privacy: .public) online — \(session.missions.count) missions")
         return session
+    }
+
+    private static func notice(for list: TAKMissionList) -> String? {
+        var lines: [String] = []
+        if let first = list.problems.first {
+            lines.append("Missions that could not be read: \(list.problems.count) (\(first))")
+        }
+        let entries = list.missions.reduce(0) { $0 + $1.unreadableContentCount }
+        if entries > 0 {
+            lines.append("Mission files that could not be read: \(entries). See the diagnostics log.")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     /// The row text and, when the transport layer explained itself, the
     /// full diagnosis for the details sheet.
-    private static func describe(_ error: Error) -> (reason: String, detail: String?) {
+    static func describe(_ error: Error) -> (reason: String, detail: String?) {
         if let apiErr = error as? TAKAPIError {
             if let failure = apiErr.connectionFailure {
                 return (failure.summary, failure.details)

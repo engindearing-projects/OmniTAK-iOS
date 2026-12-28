@@ -156,7 +156,7 @@ enum ToolRegistry {
         ToolDescriptor(id: "selfsa", displayName: "Self SA", icon: "dot.radiowaves.up.forward",
                        description: "Position broadcasting (PLI)") { PositionBroadcastView() },
         ToolDescriptor(id: "missionsync", displayName: "Mission Sync", icon: "arrow.triangle.2.circlepath",
-                       description: "Mission package sync") { MissionSyncView() },
+                       description: "Server missions (Data Sync)") { MissionSyncView() },
         ToolDescriptor(id: "elevation", displayName: "Elevation", icon: "mountain.2.fill",
                        description: "Elevation profile") { ElevationProfileView() },
         ToolDescriptor(id: "los", displayName: "Line of Sight", icon: "eye.fill",

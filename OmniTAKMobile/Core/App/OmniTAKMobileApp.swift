@@ -181,6 +181,8 @@ struct OmniTAKMobileApp: App {
             }
             // Someone who skipped onboarding never reached the page that explains the location
             // question: it is asked as onboarding closes (nothing is asked if it has an answer).
+            // #219: subscribed missions come back with their server.
+            .task { MissionSubscriptionStore.shared.startRestoring() }
             .onChange(of: hasCompletedOnboarding) { completed in
                 if completed { LocationManager.shared.ask(at: .onboardingFinished) }
             }

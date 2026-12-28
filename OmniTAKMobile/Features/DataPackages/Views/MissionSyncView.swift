@@ -4,7 +4,8 @@
 //
 //  Multi-server Mission Sync UI, bound to MissionSyncManager (no stubs).
 //  Shows every enabled server's live status and an aggregated list of
-//  missions + data packages across all of them. Replaces the single-server,
+//  missions across all of them (server data packages are in
+//  the Data Packages tool). Replaces the single-server,
 //  stubbed MissionPackageSyncView (iOS issue #10).
 //
 
@@ -16,6 +17,12 @@ struct MissionSyncView: View {
     @ObservedObject private var manager = MissionSyncManager.shared
     /// The offline server whose full diagnosis is open (#169).
     @State private var failureDetail: MissionSyncFailureDetail?
+    @ObservedObject private var subscriptions = MissionSubscriptionStore.shared
+    /// The mission whose password is being asked for, or that is being left.
+    @State private var passwordFor: AggregatedMission?
+    @State private var leaving: MissionSubscription?
+    @State private var password = ""
+    @State private var subscribeError: String?
 
     private let accent = Color(hex: "#00BCD4")
 
@@ -25,7 +32,7 @@ struct MissionSyncView: View {
                 Color.black.ignoresSafeArea()
                 content
             }
-            .navigationTitle("Mission Sync")
+            .navigationTitle("Mission Sync (Data Sync)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -51,6 +58,22 @@ struct MissionSyncView: View {
             }
         }
         .task { await manager.refreshAll() }
+        .alert("Mission password", isPresented: isShowing($passwordFor), presenting: passwordFor) { item in
+            SecureField("Password", text: $password)
+            Button("Subscribe") { subscribe(item, password: password) }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(item.mission.name)
+        }
+        .confirmationDialog(leaving?.name ?? "", isPresented: isShowing($leaving),
+                            titleVisibility: .visible, presenting: leaving) { item in
+            Button("Reload items") { Task { await subscriptions.restore(serverId: item.serverId) } }
+            Button("Unsubscribe and remove items", role: .destructive) { unsubscribe(item, keepItems: false) }
+            Button("Unsubscribe and keep items") { unsubscribe(item, keepItems: true) }
+        }
+        .alert("Mission Sync", isPresented: isShowing($subscribeError), presenting: subscribeError) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { Text($0) }
         // Surface a newly-created mission immediately, without the user
         // pulling-to-refresh. MissionCreationSheet posts this notification
         // on success (iOS issue #14 MVP).
@@ -64,15 +87,15 @@ struct MissionSyncView: View {
         // During the very first refresh (sessions empty + isRefreshing), show a
         // loading indicator instead of the "No servers enabled" empty-state.
         // This eliminates the blank-page flash on first open (iOS #10 sub-issue 2).
-        if manager.isRefreshing && manager.enabledCount == 0 {
+        if manager.isRefreshing && manager.enabledCount == 0 && unlisted.isEmpty {
             initialLoadingView
-        } else if manager.enabledCount == 0 {
+        } else if manager.enabledCount == 0 && unlisted.isEmpty {
             emptyState
         } else {
             List {
                 serversSection
                 if !manager.allMissions.isEmpty { missionsSection }
-                if !manager.allDataPackages.isEmpty { packagesSection }
+                if !unlisted.isEmpty { unlistedSection }
             }
             .listStyle(.insetGrouped)
             .refreshable { await manager.refreshAll() }
@@ -100,11 +123,17 @@ struct MissionSyncView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(s.serverName).font(.system(size: 15, weight: .semibold)).foregroundColor(.primary)
                         Text(statusLine(s)).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(3)
+                        if s.isOnline, let notice = s.missionsNotice {
+                            Text(notice).font(.system(size: 12)).foregroundColor(.orange).lineLimit(3)
+                        }
                     }
                     Spacer()
                     if s.isOnline {
-                        Text("\(s.missions.count)m · \(s.dataPackages.count)p")
+                        Text("\(s.missions.count) mission\(s.missions.count == 1 ? "" : "s")")
                             .font(.system(size: 12, weight: .medium)).foregroundColor(accent)
+                        if s.missionsNotice != nil {
+                            Image(systemName: "exclamationmark.triangle").foregroundColor(.orange).font(.system(size: 15))
+                        }
                     } else if case .offline = s.status {
                         // Tap for the full diagnosis (system error, handshake facts).
                         Image(systemName: "info.circle").foregroundColor(accent).font(.system(size: 15))
@@ -152,45 +181,119 @@ struct MissionSyncView: View {
 
     private var missionsSection: some View {
         Section("MISSIONS (\(manager.allMissions.count))") {
-            ForEach(manager.allMissions) { item in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(item.mission.name).font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
-                        Spacer()
-                        serverBadge(item.serverName)
-                    }
-                    if let desc = item.mission.description, !desc.isEmpty {
-                        Text(desc).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(2)
-                    }
-                    if let n = item.mission.contents?.count, n > 0 {
-                        Text("\(n) item\(n == 1 ? "" : "s")").font(.system(size: 11)).foregroundColor(accent)
-                    }
-                }
-                .padding(.vertical, 2)
+            ForEach(sortedMissions) { item in
+                Button { tapped(item) } label: { missionRow(item) }
+                    .buttonStyle(.plain)
             }
         }
     }
 
-    // MARK: Data packages (aggregated)
+    private var unlisted: [MissionSubscription] { subscriptions.unlisted(in: manager.sessions) }
 
-    private var packagesSection: some View {
-        Section("DATA PACKAGES (\(manager.allDataPackages.count))") {
-            ForEach(manager.allDataPackages) { item in
-                HStack {
-                    Image(systemName: "shippingbox.fill").foregroundColor(accent).font(.system(size: 14))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.package.name).font(.system(size: 14)).foregroundColor(.primary).lineLimit(1)
-                        if item.package.size > 0 {
-                            Text(ByteCountFormatter.string(fromByteCount: item.package.size, countStyle: .file))
-                                .font(.system(size: 11)).foregroundColor(.secondary)
+    /// Subscriptions the lists above do not show, so that they can still be ended.
+    private var unlistedSection: some View {
+        Section("SUBSCRIBED, NOT AVAILABLE NOW (\(unlisted.count))") {
+            ForEach(unlisted) { item in
+                Button { leaving = item } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Image(systemName: "checkmark.circle").foregroundColor(.secondary)
+                            Text(item.name).font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
+                            Spacer()
+                            if let server = ServerManager.shared.servers.first(where: { $0.id == item.serverId }) {
+                                serverBadge(server.name)
+                            }
                         }
+                        subscriptionLines(item.id)
                     }
-                    Spacer()
-                    serverBadge(item.serverName)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
                 }
-                .padding(.vertical, 2)
+                .buttonStyle(.plain)
             }
         }
+    }
+
+    /// Items on the map, and why the last load was incomplete.
+    @ViewBuilder
+    private func subscriptionLines(_ key: String) -> some View {
+        if let count = subscriptions.itemCounts[key] {
+            Text("Subscribed · \(count) item\(count == 1 ? "" : "s") on the map")
+                .font(.system(size: 11)).foregroundColor(accent)
+        }
+        if let notice = subscriptions.notices[key] {
+            Text(notice).font(.system(size: 11)).foregroundColor(.orange)
+        }
+    }
+
+    /// Subscribed missions first.
+    private var sortedMissions: [AggregatedMission] {
+        let all = manager.allMissions
+        return all.filter(isSubscribed) + all.filter { !isSubscribed($0) }
+    }
+
+    private func isSubscribed(_ item: AggregatedMission) -> Bool {
+        subscriptions.isSubscribed(serverId: item.serverId, name: item.mission.name)
+    }
+
+    private func missionRow(_ item: AggregatedMission) -> some View {
+        let key = MissionSubscription.key(serverId: item.serverId, name: item.mission.name)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                if subscriptions.busy.contains(key) {
+                    ProgressView().scaleEffect(0.7)
+                } else if isSubscribed(item) {
+                    Image(systemName: "checkmark.circle.fill").foregroundColor(accent)
+                } else if item.mission.passwordProtected {
+                    Image(systemName: "lock.fill").foregroundColor(.secondary)
+                }
+                Text(item.mission.name).font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
+                Spacer()
+                serverBadge(item.serverName)
+            }
+            if let desc = item.mission.description, !desc.isEmpty {
+                Text(desc).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(2)
+            }
+            if subscriptions.itemCounts[key] == nil, let n = item.mission.contents?.count, n > 0 {
+                Text("\(n) file\(n == 1 ? "" : "s")").font(.system(size: 11)).foregroundColor(accent)
+            }
+            subscriptionLines(key)
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private func tapped(_ item: AggregatedMission) {
+        if isSubscribed(item) {
+            leaving = MissionSubscription(serverId: item.serverId, name: item.mission.name)
+        } else if item.mission.passwordProtected {
+            password = ""
+            passwordFor = item
+        } else {
+            subscribe(item, password: nil)
+        }
+    }
+
+    private func subscribe(_ item: AggregatedMission, password: String?) {
+        Task {
+            do {
+                try await subscriptions.subscribe(serverId: item.serverId, name: item.mission.name, password: password)
+            } catch {
+                subscribeError = "Could not subscribe to \(item.mission.name): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func unsubscribe(_ item: MissionSubscription, keepItems: Bool) {
+        Task {
+            if await !subscriptions.unsubscribe(serverId: item.serverId, name: item.name, keepItems: keepItems) {
+                subscribeError = "Unsubscribed on this device, but the server could not be told."
+            }
+        }
+    }
+
+    private func isShowing<T>(_ value: Binding<T?>) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
     }
 
     private func serverBadge(_ name: String) -> some View {
@@ -227,11 +330,13 @@ struct MissionSyncFailureDetail: Identifiable {
     let reason: String
     let detail: String?
 
+    let isOffline: Bool
+
     var id: UUID { serverId }
 
     /// Text for the clipboard and the share sheet.
     var shareText: String {
-        var lines = ["OmniTAK Mission Sync: \(serverName) is offline"]
+        var lines = ["OmniTAK Mission Sync: \(serverName) \(isOffline ? "is offline" : "reported a problem")"]
         if let detail { lines.append(detail) } else { lines.append("\(host): \(reason)") }
         lines.append("App version: \(Self.appVersion), iOS \(UIDevice.current.systemVersion)")
         return lines.joined(separator: "\n")
@@ -245,12 +350,22 @@ struct MissionSyncFailureDetail: Identifiable {
     }
 
     init?(session: ServerSyncSession) {
-        guard case .offline(let reason, let detail) = session.status else { return nil }
+        switch session.status {
+        case .offline(let reason, let detail):
+            self.reason = reason
+            self.detail = detail
+            isOffline = true
+        case .online:
+            guard let notice = session.missionsNotice else { return nil }
+            reason = notice
+            detail = nil
+            isOffline = false
+        case .checking:
+            return nil
+        }
         serverId = session.serverId
         serverName = session.serverName
         host = session.host
-        self.reason = reason
-        self.detail = detail
     }
 }
 

@@ -230,7 +230,7 @@
 "tools.adsb.title" = "ADS-B";
 "tools.adsb.subtitle" = "即時航機追蹤";
 "tools.missionsync.title" = "任務同步";
-"tools.missionsync.subtitle" = "同步任務封包";
+"tools.missionsync.subtitle" = "伺服器任務（資料同步）";
 "tools.plugins.title" = "外掛";
 "tools.plugins.subtitle" = "管理已安裝的外掛";
 

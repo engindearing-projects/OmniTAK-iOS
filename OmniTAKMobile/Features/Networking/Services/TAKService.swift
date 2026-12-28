@@ -1263,6 +1263,12 @@ struct CoTEvent {
     /// handler" (e.g. a freshly-built local event before ingest). Defaulted so
     /// every existing CoTEvent(...) call site keeps compiling.
     var receivedAt: Date? = nil
+    /// #219 — the subscribed missions (server id and name) this is an item of.
+    /// Such items stay until unsubscribed. Local only.
+    var missions: Set<String> = []
+    /// #219 — true while only a mission has put this on the map, so that
+    /// unsubscribing removes it. False once a live report of it arrives.
+    var isOnlyFromMission = false
     /// #180 — which transport carried this event (TAK server vs mesh vs local),
     /// tagged at the ingest point. Nil when unknown. Display/debug only — never
     /// rides the wire.
@@ -2451,6 +2457,7 @@ private func cotCallback(
                 // duplicates (a steady map-lag source). Upsert instead, exactly
                 // like CoTEventHandler.handlePositionUpdate.
                 if let idx = service.cotEvents.firstIndex(where: { $0.uid == event.uid }) {
+                    event.missions = service.cotEvents[idx].missions
                     service.cotEvents[idx] = event
                 } else {
                     service.cotEvents.append(event)

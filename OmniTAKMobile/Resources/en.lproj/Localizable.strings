@@ -230,7 +230,7 @@
 "tools.adsb.title" = "ADS-B";
 "tools.adsb.subtitle" = "Live aircraft tracking";
 "tools.missionsync.title" = "Mission Sync";
-"tools.missionsync.subtitle" = "Sync mission packages";
+"tools.missionsync.subtitle" = "Server missions (Data Sync)";
 "tools.plugins.title" = "Plugins";
 "tools.plugins.subtitle" = "Manage installed plugins";
 
